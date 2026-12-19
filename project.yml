@@ -1,0 +1,156 @@
+name: Quaderno
+options:
+  developmentLanguage: it
+  bundleIdPrefix: com.personal
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Quaderno:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      - Support/Assets.xcassets
+      - Support/ArqPad.icon
+      - path: KaTeX
+        type: folder
+        buildPhase: resources
+      - path: Demo
+        type: folder
+        buildPhase: resources
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: it
+        CFBundleLocalizations: [it]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.personal.quaderno.link
+            CFBundleURLSchemes: [quaderno]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.personal.quaderno.block
+            UTTypeDescription: Blocco di ArqPad
+            UTTypeConformsTo: [public.data]
+        NSBonjourServices: [_arqpad._tcp, _arqpad-pair._tcp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.quaderno
+        PRODUCT_NAME: ArqPad
+        PRODUCT_MODULE_NAME: Quaderno
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: ArqPad
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 TommyPuruu. Tutti i diritti riservati."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: ArqPad usa il microfono per le registrazioni audio nelle pagine.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: ArqPad trascrive le registrazioni audio in testo.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: ArqPad usa la rete locale per sincronizzare le pagine con il tuo iPad.
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: ArqPad mostra i tuoi eventi di Calendario nella vista calendario e può copiare lì le pagine con una data.
+        # Firma generica; il certificato personale, se serve, arriva da local.env.
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        # Le altre app non possono iniettare codice o leggere la memoria di ArqPad.
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Support/Quaderno.entitlements
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        DEAD_CODE_STRIPPING: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: ArqPad
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: -O
+          SWIFT_COMPILATION_MODE: wholemodule
+          GCC_OPTIMIZATION_LEVEL: s
+          STRIP_INSTALLED_PRODUCT: YES
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+  QuadernoPad:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    info:
+      path: Support/iPad-Info.plist
+      properties:
+        NSBonjourServices: [_arqpad._tcp, _arqpad-pair._tcp]
+    sources:
+      - Sources/Models
+      - Sources/Shared
+      - Sources/Database/DatabaseModel.swift
+      - Sources/Database/DatabaseEngine.swift
+      - Sources/Database/FormulaEngine.swift
+      - Sources/Database/DatabaseController.swift
+      - Sources/Database/DatabaseHost.swift
+      - iPad
+      - Support/Assets.xcassets
+      - Support/ArqPad.icon
+      - path: KaTeX
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.quaderno.ipad
+        PRODUCT_NAME: ArqPad
+        PRODUCT_MODULE_NAME: Quaderno
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "2"
+        INFOPLIST_KEY_CFBundleDisplayName: ArqPad
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UIRequiresFullScreen: NO
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "ArqPad usa il microfono per i blocchi Registrazione."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "ArqPad trascrive le registrazioni audio in testo."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "ArqPad usa la rete locale per sincronizzare le pagine con il tuo Mac."
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: "ArqPad mostra i tuoi eventi di Calendario nella vista calendario e può copiare lì le pagine con una data."
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        ASSETCATALOG_COMPILER_APPICON_NAME: ArqPad
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: -O
+          SWIFT_COMPILATION_MODE: wholemodule
+
+  QuadernoPadUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - PadUITests
+    dependencies:
+      - target: QuadernoPad
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.quaderno.ipad.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: QuadernoPad
+        SWIFT_OBJC_BRIDGING_HEADER: PadUITests/Bridging.h
+        TARGETED_DEVICE_FAMILY: "2"
+        CODE_SIGN_STYLE: Automatic
+
+schemes:
+  Quaderno:
+    build:
+      targets:
+        Quaderno: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  QuadernoPad:
+    build:
+      targets:
+        QuadernoPad: all
+        QuadernoPadUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - QuadernoPadUITests
+    archive:
+      config: Release

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="katex.min.css">
+<script src="katex.min.js"></script>
+<script src="contrib/mhchem.min.js"></script>
+<style>
+html, body { margin: 0; padding: 0; background: transparent; }
+#out { display: inline-block; padding: 2px 1px; white-space: nowrap; }
+#out.display { padding: 6px 2px; }
+.katex-display { margin: 0; }
+#base { display: inline-block; width: 0; height: 0; }
+</style></head>
+<body><span id="out"></span><span id="base"></span>
+<script>
+async function renderTeX(tex, display, size, color) {
+  const out = document.getElementById('out');
+  out.className = display ? 'display' : '';
+  out.style.fontSize = size + 'px';
+  out.style.color = color;
+  let error = null;
+  try {
+    katex.render(tex, out, { displayMode: display, throwOnError: true, strict: false, trust: false });
+  } catch (e) {
+    error = String(e.message || e);
+    try { katex.render(tex, out, { displayMode: display, throwOnError: false, strict: false }); } catch (_) { out.textContent = tex; }
+  }
+  await document.fonts.ready;
+  await new Promise(r => setTimeout(r, 20));
+  const r = out.getBoundingClientRect();
+  // Linea di base: un elemento vuoto allineato alla base del testo subito dopo la formula.
+  const strut = document.createElement('span');
+  strut.style.display = 'inline-block'; strut.style.width = '0'; strut.style.height = '0';
+  out.appendChild(strut);
+  const baseline = strut.getBoundingClientRect().top - r.top;
+  out.removeChild(strut);
+  return JSON.stringify({ width: Math.ceil(r.width), height: Math.ceil(r.height), baseline: baseline, error: error });
+}
+</script></body></html>

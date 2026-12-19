@@ -1,0 +1,1 @@
+This is a short voice memo in English, to check that Quaderno detects the language automatically. Remember to buy milk and to call the dentist tomorrow morning.

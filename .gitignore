@@ -1,0 +1,12 @@
+# Dati personali di questo computer
+local.env
+locale/
+# Compilazione e app pronte (si rigenerano)
+build/
+build-ipad.noindex/
+*.app
+*.dmg
+# Il progetto Xcode si rigenera da project.yml con xcodegen
+*.xcodeproj/
+# macOS
+.DS_Store

@@ -10,7 +10,6 @@ struct RootView: View {
     @Environment(Workspace.self) private var workspace
     @AppStorage("showFolderList") private var showFolderList = true
     @AppStorage("folderViewStyle") private var folderViewStyle = "list"
-    @State private var showFormat = false
     @State private var showMore = false
     @State private var showHistory = false
     @State private var showComments = false
@@ -25,13 +24,13 @@ struct RootView: View {
             let detailWidth = geo.size.width
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    if workspace.tabs.count > 1 { TabBar() }
+                    if workspace.tabs.count > 1, !workspace.boardOnly { TabBar() }
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 // Come in Note: la riga aperta compare in una colonna a destra, accanto al database.
                 PeekColumn()
-                if tutorEnabled && workspace.tutorVisible && !workspace.route.isSubject {
+                if tutorEnabled && workspace.tutorVisible && !workspace.route.isSubject && !workspace.boardOnly {
                     PanelResizeHandle(width: $tutorWidth, range: 300...max(300, detailWidth - 420))
                     // Ogni pagina ha la sua chat; fuori dalle pagine c'è quella generale.
                     // La pagina tiene sempre almeno 420 punti: il pannello si stringe se la finestra è piccola.
@@ -44,8 +43,11 @@ struct RootView: View {
             }
             .background(Theme.background)
             .navigationTitle(barTitle)
+            // Dashboard e materia hanno già il titolo grande nella pagina: nella barra sarebbe un doppione.
+            .toolbar(removing: titleInPage ? .title : nil)
             .navigationSubtitle(barSubtitle)
             .toolbar { toolbarContent }
+            .toolbarVisibility(workspace.boardOnly ? .hidden : .automatic, for: .windowToolbar)
         }
         .focusedSceneValue(\.activeWorkspace, workspace)
         .overlay { PeekOverlay() }
@@ -90,6 +92,8 @@ struct RootView: View {
         if case .page(let id) = workspace.route, let page = workspace.page(with: id), !page.isEffectivelyTrashed { return page }
         return nil
     }
+
+    private var titleInPage: Bool { workspace.route == .dashboard || workspace.route.isSubject }
 
     /// Titolo e sottotitolo come in Note: la cartella e quante pagine contiene, oppure la pagina.
     private var barTitle: String {
@@ -148,59 +152,13 @@ struct RootView: View {
                 .help("Visualizza come elenco o galleria")
             }
         }
+        // Senza titolo niente spinge a destra i comandi: lo fa questo spazio.
+        if titleInPage { ToolbarSpacer(.flexible) }
         ToolbarItem {
             Button { newPage() } label: { Label("Nuova pagina", systemImage: "square.and.pencil") }
                 .help("Nuova pagina (⌘N)")
         }
-        ToolbarSpacer(.fixed)
-        ToolbarItemGroup {
-            if currentPage != nil, !(currentPage?.isBoard ?? true), !(currentPage?.isDatabase ?? true), !(currentPage?.isLocked ?? true), !(currentPage?.isFolder ?? true), currentPage?.standalonePDFBlock == nil {
-            Button { showFormat = true } label: { Label("Formato", systemImage: "textformat") }
-                .help("Stile del testo")
-                .popover(isPresented: $showFormat, arrowEdge: .bottom) {
-                    FormatPanel { showFormat = false }.environment(workspace)
-                }
-            Button { applyStyle(.todo) } label: { Label("Elenco di controllo", systemImage: "checklist") }
-                .help("Elenco di controllo")
-            Button { insert(.table) } label: { Label("Tabella", systemImage: "tablecells") }
-                .help("Tabella")
-            // Tutto quello che si inserisce con "/" si trova anche qui, con un clic.
-            NativeMenuButton {
-                [
-                    .header("Media"),
-                    .item("Immagine", symbol: "photo") { insert(.image) },
-                    .item("Video", symbol: "play.rectangle") { insert(.video) },
-                    .item("Audio", symbol: "speaker.wave.2") { insert(.audio) },
-                    .item("Registrazione", symbol: "waveform") { insert(.recording) },
-                    .item("Mappa", symbol: "map") { insert(.map) },
-                    .separator,
-                    .header("File"),
-                    .item("PDF", symbol: "doc.richtext") { insert(.pdf) },
-                    .item("File", symbol: "paperclip") { insert(.file) },
-                    .item("Importa file…", symbol: "square.and.arrow.down") { workspace.importFiles(into: currentPage) },
-                    .item("Tabella da Excel o CSV…", symbol: "tablecells") { workspace.importFiles(into: currentPage, spreadsheetAsTable: true) },
-                    .separator,
-                    .header("Web"),
-                    .item("Segnalibro", symbol: "bookmark") { insert(.bookmark) },
-                    .item("Pagina web", symbol: "globe") { insert(.embed) },
-                    .separator,
-                    .header("Altro"),
-                    .item("Equazione", symbol: "function") { insert(.equation) },
-                    .item("Codice", symbol: "chevron.left.forwardslash.chevron.right") { insert(.code) },
-                    .item("Database", symbol: "tablecells.badge.ellipsis") { insert(.database) },
-                    .item("Indice", symbol: "list.bullet.indent") { insert(.toc) },
-                    .item("Pulsante", symbol: "button.horizontal.top.press") { insert(.button) },
-                    .item("Blocco sincronizzato", symbol: "arrow.triangle.2.circlepath") { insert(.synced) },
-                ]
-            } label: { Label("Allega", systemImage: "paperclip") }
-                .help("Inserisci immagini, video, mappe, file e altro")
-            Button { insert(.recording) } label: { Label("Registra", systemImage: "waveform") }
-                .help("Registra audio")
-            Button { openInsertMenu() } label: { Label("Inserisci", systemImage: "plus") }
-                .help("Inserisci un blocco (/)")
-            }
-        }
-        ToolbarSpacer(.flexible)
+        ToolbarSpacer(titleInPage ? .fixed : .flexible)
         ToolbarItemGroup {
             if let page = currentPage {
                 Button { showComments = true } label: { Label("Commenti", systemImage: "bubble.left") }
@@ -253,40 +211,6 @@ struct RootView: View {
         }
     }
 
-    /// Blocco su cui agire: quello con il cursore, altrimenti l'ultimo della pagina.
-    private func targetBlock(_ editor: EditorController) -> Block? {
-        if let id = editor.focusedBlockID, let block = editor.block(with: id) { return block }
-        return editor.visibleBlocks().last
-    }
-
-    private func applyStyle(_ kind: BlockKind) {
-        guard let editor = workspace.currentEditor else { return }
-        if let block = targetBlock(editor), block.kind.isTextual {
-            editor.turn(block, into: block.kind == kind ? .text : kind)
-        } else {
-            let block = editor.insertBlock(after: targetBlock(editor), kind: kind)
-            editor.focus(block)
-        }
-    }
-
-    private func insert(_ kind: BlockKind) {
-        guard let editor = workspace.currentEditor else { return }
-        let anchor = targetBlock(editor)
-        let block: Block
-        if let anchor, anchor.kind.isTextual, anchor.text.isEmpty { block = anchor } else { block = editor.insertBlock(after: anchor, kind: .text) }
-        editor.convert(block, to: kind)
-    }
-
-    private func openInsertMenu() {
-        guard let editor = workspace.currentEditor else { return }
-        if let block = targetBlock(editor) {
-            editor.openSlashMenu(below: block)
-        } else {
-            let block = editor.insertBlock(after: nil, kind: .text)
-            editor.openSlashMenu(below: block)
-        }
-    }
-
     @ViewBuilder
     private var detail: some View {
         switch workspace.route {
@@ -311,117 +235,6 @@ struct RootView: View {
                 ContentUnavailableView("Pagina non trovata", systemImage: "doc.questionmark", description: Text("Potrebbe essere stata spostata nel cestino."))
             }
         }
-    }
-}
-
-/// Pannello "Aa" come in Note: grassetto, corsivo, sottolineato, barrato, evidenziatore col suo colore,
-/// poi gli stili del paragrafo.
-struct FormatPanel: View {
-    @Environment(Workspace.self) private var workspace
-    let done: () -> Void
-    @AppStorage("highlightColor") private var highlight = "purple"
-    /// La vista di testo su cui agire, presa quando il pannello si apre.
-    @State private var target: BlockNSTextView?
-
-    /// Colori dell'evidenziatore, come in Note.
-    static let highlightColors: [(id: String, name: String)] = [
-        ("purple", "Viola"), ("pink", "Rosa"), ("orange", "Arancione"), ("green", "Verde"), ("blue", "Blu"),
-    ]
-
-    private var current: BlockKind? {
-        guard let editor = workspace.currentEditor, let id = editor.focusedBlockID else { return nil }
-        return editor.block(with: id)?.kind
-    }
-
-    private var highlightNS: NSColor {
-        TextColorOption.all.first { $0.id == highlight }?.text ?? .systemPurple
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                inline("bold", .bold, "Grassetto")
-                inline("italic", .italic, "Corsivo")
-                inline("underline", .underline, "Sottolineato")
-                inline("strikethrough", .strike, "Barrato")
-                Divider().frame(height: 18).padding(.horizontal, 3)
-                Button { apply { tv in
-                    let active = TextColorOption.parts(tv.selectionFormat.color).background?.id == highlight
-                    tv.setColor(active ? "none" : highlight)
-                } } label: {
-                    Image(systemName: "highlighter").font(.system(size: 14, weight: .medium))
-                        .frame(width: 28, height: 28).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).hoverBackground(cornerRadius: 6).help("Evidenzia")
-                NativeMenuButton {
-                    Self.highlightColors.map { item in
-                        MenuEntry.color(item.name, TextColorOption.all.first { $0.id == item.id }?.text ?? .systemGray, checked: item.id == highlight) {
-                            highlight = item.id
-                            apply { $0.setColor(item.id) }
-                        }
-                    }
-                } label: {
-                    Circle().fill(Color(nsColor: highlightNS)).frame(width: 10, height: 10)
-                        .frame(width: 18, height: 28).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).help("Colore dell'evidenziatore")
-            }
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            Divider().padding(.horizontal, 8)
-            VStack(alignment: .leading, spacing: 0) {
-                style(.heading1, "Titolo", .system(size: 20, weight: .bold))
-                style(.heading2, "Intestazione", .system(size: 16, weight: .bold))
-                style(.heading3, "Sottotitolo", .system(size: 13, weight: .bold))
-                style(.text, "Corpo", .system(size: 13))
-                style(.code, "Monospaziato", .system(size: 12, design: .monospaced))
-                style(.bullet, "•  Elenco puntato", .system(size: 13))
-                style(.numbered, "1.  Elenco numerato", .system(size: 13))
-                Divider().padding(.vertical, 4).padding(.horizontal, 6)
-                style(.quote, "▎ Citazione", .system(size: 13))
-            }
-            .padding(6)
-        }
-        .frame(width: 200)
-        .onAppear { target = NSApp.mainWindow?.firstResponder as? BlockNSTextView }
-    }
-
-    /// Applica il formato, chiude il pannello e rimette il cursore nel testo,
-    /// così il clic seguente sposta subito il cursore (come in Note).
-    private func apply(_ change: (BlockNSTextView) -> Void) {
-        guard let tv = target ?? (NSApp.mainWindow?.firstResponder as? BlockNSTextView) else { done(); return }
-        change(tv)
-        done()
-        DispatchQueue.main.async { tv.window?.makeFirstResponder(tv) }
-    }
-
-    private func inline(_ symbol: String, _ key: InlineFormatKey, _ help: String) -> some View {
-        Button { apply { $0.toggle(key) } } label: {
-            Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).frame(width: 28, height: 28).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).hoverBackground(cornerRadius: 6).help(help)
-    }
-
-    private func style(_ kind: BlockKind, _ title: String, _ font: Font) -> some View {
-        Button {
-            guard let editor = workspace.currentEditor else { return }
-            if let id = editor.focusedBlockID, let block = editor.block(with: id) {
-                editor.turn(block, into: kind)
-            } else {
-                let block = editor.insertBlock(after: editor.visibleBlocks().last, kind: kind)
-                editor.focus(block)
-            }
-            done()
-            if let tv = target { DispatchQueue.main.async { tv.window?.makeFirstResponder(tv) } }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
-                    .opacity(current == kind ? 1 : 0).frame(width: 14)
-                Text(title).font(font).foregroundStyle(Theme.text)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 6).frame(minHeight: 26).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).hoverBackground(cornerRadius: 6)
     }
 }
 

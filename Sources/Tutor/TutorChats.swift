@@ -86,7 +86,7 @@ extension Workspace {
 
     private func pageContext(_ page: Page) -> String {
         var lines = ["Questa chat è dedicata alla pagina «\(page.displayTitle)» (id: \(page.id.uuidString)).",
-                     "Quando l'utente dice \"questa pagina\", \"qui\" o \"questo\" intende questa pagina: leggila con leggi_pagina prima di rispondere. Puoi leggere anche altre pagine se servono."]
+                     "Quando l'utente dice \"questa pagina\", \"qui\" o \"questo\" intende questa pagina: leggila con leggi_pagina prima di rispondere, allegati compresi. Puoi leggere anche altre pagine se servono."]
         if let subject = subject(containing: page) {
             lines.append("La pagina fa parte della materia «\(subject.name)»\(subject.examLabel.map { " (esame: \($0))" } ?? "").")
             lines.append("Stato di studio di questa pagina: \(page.topicStatus.title).")
@@ -128,10 +128,12 @@ nonisolated struct TutorAttachment: Identifiable, Codable, Hashable {
     var id = UUID()
     var kind: Kind
     var title: String
-    /// Pagina: il suo id. Testo e file: il contenuto (non viene salvato nella chat).
+    /// Pagina: il suo id. Testo: il contenuto. Cartella: l'elenco dei file (questi due non vengono salvati nella chat).
     var content: String
     /// Da quale pagina viene il testo.
     var sourcePageID: UUID?
+    /// File: il suo id tra i documenti leggibili (vale fino alla chiusura dell'app).
+    var documentID: UUID?
 
     var symbol: String {
         switch kind {
@@ -152,9 +154,9 @@ nonisolated struct TutorAttachment: Identifiable, Codable, Hashable {
             let source = sourcePageID.map { " (id della pagina: \($0.uuidString))" } ?? ""
             return "Allegato: un pezzo dei miei appunti da «\(title)»\(source):\n\n\(quoted)"
         case .file:
-            return "Allegato: il file «\(title)». Ecco il suo testo:\n\n<<<\n\(content)\n>>>"
+            return "Allegato: il file «\(title)» (id documento: \(documentID?.uuidString ?? "")). Leggilo con leggi_documento prima di rispondere; se è un'immagine o contiene figure usa anche guarda."
         case .folder:
-            return "Allegato: la cartella «\(title)» del mio Mac. Ecco il testo dei suoi file, uno dopo l'altro:\n\n<<<\n\(content)\n>>>"
+            return "Allegato: la cartella «\(title)» del mio Mac. Questi sono i suoi file: leggi quelli che servono con leggi_documento, o cerca al loro interno con cerca_appunti.\n\(content)"
         }
     }
 
@@ -165,47 +167,27 @@ nonisolated struct TutorAttachment: Identifiable, Codable, Hashable {
         return copy
     }
 
-    /// Estensioni dei file di cui si sa leggere il testo.
-    static let readableExtensions: Set<String> = ["pdf", "txt", "text", "md", "markdown", "rtf", "rtfd", "html", "htm", "csv", "docx", "doc", "odt", "tex"]
-
-    /// Legge i file di una cartella (anche nelle sottocartelle): al massimo 60 file e 150.000 caratteri.
-    /// Restituisce l'allegato e quanti file ha letto.
-    static func folder(at url: URL) -> (TutorAttachment, Int)? {
+    /// I file di una cartella (anche nelle sottocartelle), al massimo 300: il tutor legge quelli che gli servono.
+    /// Restituisce l'allegato e quanti file contiene.
+    @MainActor static func folder(at url: URL) -> (TutorAttachment, Int)? {
         let keys: [URLResourceKey] = [.isRegularFileKey]
         guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return nil }
-        var parts: [String] = []
-        var total = 0
-        var count = 0
+        var lines: [String] = []
         for case let file as URL in walker {
-            guard count < 60, total < 150_000 else { break }
+            guard lines.count < 300 else { break }
             guard (try? file.resourceValues(forKeys: Set(keys)).isRegularFile) == true,
-                  readableExtensions.contains(file.pathExtension.lowercased()),
-                  let read = Self.file(at: file) else { continue }
+                  StudyReader.extensions.contains(file.pathExtension.lowercased()) else { continue }
             let relative = file.path.replacingOccurrences(of: url.path + "/", with: "")
-            let text = String(read.content.prefix(min(30_000, 150_000 - total)))
-            parts.append("### \(relative)\n\n\(text)")
-            total += text.count
-            count += 1
+            lines.append("- \(relative) (id documento: \(StudyLibrary.shared.add(file, title: relative).uuidString))")
         }
-        guard count > 0 else { return nil }
-        return (TutorAttachment(kind: .folder, title: url.lastPathComponent, content: parts.joined(separator: "\n\n")), count)
+        guard !lines.isEmpty else { return nil }
+        return (TutorAttachment(kind: .folder, title: url.lastPathComponent, content: lines.joined(separator: "\n")), lines.count)
     }
 
-    /// Legge il testo di un file: PDF, testo, Markdown, RTF, Word, HTML.
-    static func file(at url: URL) -> TutorAttachment? {
-        let limit = 60_000
-        var text = ""
-        if url.pathExtension.lowercased() == "pdf" {
-            if let document = PDFDocument(url: url) { text = document.string ?? "" }
-        } else if let attributed = try? NSAttributedString(url: url, options: [:], documentAttributes: nil) {
-            text = attributed.string
-        } else if let plain = try? String(contentsOf: url, encoding: .utf8) {
-            text = plain
-        }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if text.count > limit { text = String(text.prefix(limit)) + "\n[…testo tagliato…]" }
-        return TutorAttachment(kind: .file, title: url.lastPathComponent, content: text)
+    /// Un file del Mac: PDF (anche scansioni), Word, PowerPoint, Excel, testo, immagini. nil se non si sa leggere.
+    @MainActor static func file(at url: URL) -> TutorAttachment? {
+        guard StudyReader.extensions.contains(url.pathExtension.lowercased()), FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+        return TutorAttachment(kind: .file, title: url.lastPathComponent, content: "", documentID: StudyLibrary.shared.add(url, title: url.lastPathComponent))
     }
 }
 #endif

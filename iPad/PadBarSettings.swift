@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Uno strumento che può stare al centro della barra della pagina.
+/// Uno strumento che può stare nella barra di scrittura.
 struct PadBarTool: Codable, Identifiable, Hashable {
     var id: String
     var enabled: Bool
@@ -67,16 +67,17 @@ struct PadBarTool: Codable, Identifiable, Hashable {
     static let defaults: [PadBarTool] = [
         .init(id: "formato", enabled: true), .init(id: "attivita", enabled: true),
         .init(id: "tabella", enabled: true), .init(id: "allega", enabled: true),
+        .init(id: "registrazione", enabled: true),
         .init(id: "puntato", enabled: false), .init(id: "numerato", enabled: false),
         .init(id: "titolo", enabled: false), .init(id: "disegno", enabled: false),
-        .init(id: "immagine", enabled: false), .init(id: "registrazione", enabled: false),
+        .init(id: "immagine", enabled: false),
         .init(id: "equazione", enabled: false), .init(id: "codice", enabled: false),
         .init(id: "citazione", enabled: false), .init(id: "divisore", enabled: false),
         .init(id: "pdf", enabled: false)
     ]
 }
 
-/// Strumenti al centro della barra: quali e in che ordine. Si salvano sull'iPad.
+/// Strumenti della barra in basso: quali e in che ordine. Si salvano sull'iPad.
 @Observable
 final class PadBarSettings {
     static let shared = PadBarSettings()
@@ -104,34 +105,42 @@ final class PadBarSettings {
 /// Menu "…" → Personalizza barra strumenti: come la personalizzazione di Pages, ma in un elenco.
 struct PadBarSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Bindable private var settings = PadBarSettings.shared
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    ForEach($settings.tools) { $tool in
-                        Toggle(isOn: $tool.enabled) {
-                            Label(tool.title, systemImage: tool.symbol)
-                        }
-                        .frame(minHeight: 44)
+            PadBarSettingsList()
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { PadDoneButton { dismiss() } }
+                }
+        }
+    }
+}
+
+/// Il contenuto, nel suo foglio o dentro le Impostazioni.
+struct PadBarSettingsList: View {
+    @Bindable private var settings = PadBarSettings.shared
+
+    var body: some View {
+        List {
+            Section {
+                ForEach($settings.tools) { $tool in
+                    Toggle(isOn: $tool.enabled) {
+                        Label(tool.title, systemImage: tool.symbol)
                     }
-                    .onMove { settings.tools.move(fromOffsets: $0, toOffset: $1) }
-                } header: {
-                    Text("Strumenti al centro della barra")
-                } footer: {
-                    Text("Accendi gli strumenti che vuoi nella barra della pagina e trascinali per cambiare l'ordine. Se sono troppi per lo spazio, iPadOS mette gli ultimi nel menu della barra.")
+                    .frame(minHeight: 44)
                 }
-                Section {
-                    Button("Ripristina la barra predefinita", role: .destructive) { settings.reset() }
-                }
+                .onMove { settings.tools.move(fromOffsets: $0, toOffset: $1) }
+            } header: {
+                Text("Strumenti della barra in basso")
+            } footer: {
+                Text("Accendi gli strumenti che vuoi nella barra della pagina e trascinali per cambiare l'ordine. Se sono troppi per lo spazio, la barra scorre di lato.")
             }
-            .environment(\.editMode, .constant(.active))
-            .navigationTitle("Barra strumenti")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Fatto") { dismiss() } }
+            Section {
+                Button("Ripristina la barra predefinita", role: .destructive) { settings.reset() }
             }
         }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Barra strumenti")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

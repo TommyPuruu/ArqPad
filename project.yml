@@ -8,14 +8,18 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "1.1.0"
+    MARKETING_VERSION: "1.2.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   Quaderno:
     type: application
     platform: macOS
+    dependencies:
+      - target: QuadernoCondividi
+      - target: QuadernoWidget
     sources:
       - Sources
+      - Extensions/ShareBox.swift
       - Support/Assets.xcassets
       - Support/ArqPad.icon
       - path: KaTeX
@@ -39,7 +43,8 @@ targets:
         NSBonjourServices: [_arqpad._tcp, _arqpad-pair._tcp]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.personal.quaderno
+        # ARQ_ID: solo per le copie di prova.
+        PRODUCT_BUNDLE_IDENTIFIER: $(ARQ_ID:default=com.personal.quaderno)
         PRODUCT_NAME: ArqPad
         PRODUCT_MODULE_NAME: Quaderno
         GENERATE_INFOPLIST_FILE: YES
@@ -72,13 +77,23 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "26.0"
+    dependencies:
+      - target: QuadernoPadCondividi
+      - target: QuadernoPadWidget
     info:
       path: Support/iPad-Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.personal.quaderno.link
+            CFBundleURLSchemes: [quaderno]
         NSBonjourServices: [_arqpad._tcp, _arqpad-pair._tcp]
     sources:
       - Sources/Models
       - Sources/Shared
+      - Extensions/ShareBox.swift
+      - Extensions/ShareLook.swift
       - Sources/Database/DatabaseModel.swift
       - Sources/Database/DatabaseEngine.swift
       - Sources/Database/FormulaEngine.swift
@@ -97,6 +112,7 @@ targets:
         PRODUCT_MODULE_NAME: Quaderno
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "2"
+        CODE_SIGN_ENTITLEMENTS: Support/iPad.entitlements
         INFOPLIST_KEY_CFBundleDisplayName: ArqPad
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
@@ -114,6 +130,146 @@ targets:
         Release:
           SWIFT_OPTIMIZATION_LEVEL: -O
           SWIFT_COMPILATION_MODE: wholemodule
+
+  QuadernoCondividi:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/ShareBox.swift
+      - Extensions/ShareLook.swift
+      - Extensions/Condividi
+    info:
+      path: Support/QuadernoCondividi-Info.plist
+      properties:
+        CFBundleDisplayName: ArqPad
+        CFBundleDevelopmentRegion: it
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareViewController
+          NSExtensionAttributes:
+            NSExtensionJavaScriptPreprocessingFile: Pagina
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 20
+              NSExtensionActivationSupportsImageWithMaxCount: 20
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(ARQ_ID:default=com.personal.quaderno).condividi
+        PRODUCT_NAME: ArqPadCondividi
+        PRODUCT_MODULE_NAME: ArqPadCondividi
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SKIP_INSTALL: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Support/Estensione.entitlements
+      configs:
+        Release:
+          STRIP_INSTALLED_PRODUCT: YES
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+
+  QuadernoWidget:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/ShareBox.swift
+      - Extensions/ShareLook.swift
+      - Extensions/Widget
+    info:
+      path: Support/QuadernoWidget-Info.plist
+      properties:
+        CFBundleDisplayName: ArqPad
+        CFBundleDevelopmentRegion: it
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(ARQ_ID:default=com.personal.quaderno).widget
+        PRODUCT_NAME: ArqPadWidget
+        PRODUCT_MODULE_NAME: ArqPadWidget
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SKIP_INSTALL: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Support/Estensione.entitlements
+      configs:
+        Release:
+          STRIP_INSTALLED_PRODUCT: YES
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+
+  QuadernoPadCondividi:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - Extensions/ShareBox.swift
+      - Extensions/ShareLook.swift
+      - Extensions/Condividi
+    info:
+      path: Support/QuadernoPadCondividi-Info.plist
+      properties:
+        CFBundleDisplayName: ArqPad
+        CFBundleDevelopmentRegion: it
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareViewController
+          NSExtensionAttributes:
+            NSExtensionJavaScriptPreprocessingFile: Pagina
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 20
+              NSExtensionActivationSupportsImageWithMaxCount: 20
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.quaderno.ipad.condividi
+        PRODUCT_NAME: ArqPadCondividi
+        PRODUCT_MODULE_NAME: ArqPadCondividi
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "2"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Support/iPad.entitlements
+
+  QuadernoPadWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - Extensions/ShareBox.swift
+      - Extensions/ShareLook.swift
+      - Extensions/Widget
+    info:
+      path: Support/QuadernoPadWidget-Info.plist
+      properties:
+        CFBundleDisplayName: ArqPad
+        CFBundleDevelopmentRegion: it
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.quaderno.ipad.widget
+        PRODUCT_NAME: ArqPadWidget
+        PRODUCT_MODULE_NAME: ArqPadWidget
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "2"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Support/iPad.entitlements
 
   QuadernoPadUITests:
     type: bundle.ui-testing

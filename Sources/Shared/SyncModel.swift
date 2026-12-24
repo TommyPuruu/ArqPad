@@ -102,8 +102,18 @@ typealias SyncManifest = [UUID: Data]
 enum SyncData {
     // MARK: Lettura
 
-    static func allPages(_ context: ModelContext) -> [Page] {
-        (try? context.fetch(FetchDescriptor<Page>())) ?? []
+    /// Una lettura non riuscita ferma la sincronizzazione: un elenco vuoto sembrerebbe "tutto eliminato".
+    static func fetch<T: PersistentModel>(_ descriptor: FetchDescriptor<T>, in context: ModelContext) throws -> [T] {
+        do { return try context.fetch(descriptor) } catch { throw SyncError.notRead }
+    }
+
+    /// Anche un salvataggio non riuscito la ferma: le impronte segnate come sincronizzate devono essere davvero su disco.
+    static func save(_ context: ModelContext) throws {
+        do { try context.save() } catch { throw SyncError.notSaved }
+    }
+
+    static func allPages(_ context: ModelContext) throws -> [Page] {
+        try fetch(FetchDescriptor<Page>(), in: context)
     }
 
     static func fingerprint(_ page: Page) -> Data {
@@ -131,9 +141,9 @@ enum SyncData {
         return f.finish()
     }
 
-    static func manifest(_ context: ModelContext) -> SyncManifest {
+    static func manifest(_ context: ModelContext) throws -> SyncManifest {
         var result = SyncManifest()
-        for page in allPages(context) { result[page.id] = fingerprint(page) }
+        for page in try allPages(context) { result[page.id] = fingerprint(page) }
         return result
     }
 
@@ -165,10 +175,10 @@ enum SyncData {
 
     /// Scrive pagine arrivate dall'altro dispositivo (a gruppi, per non tenere tutto in memoria).
     /// I blocchi esistenti si aggiornano sul posto (stessi oggetti), così una pagina aperta non perde i riferimenti.
-    static func upsert(_ incoming: [SyncPage], in context: ModelContext) {
+    static func upsert(_ incoming: [SyncPage], in context: ModelContext) throws {
         guard !incoming.isEmpty else { return }
         let ids = Set(incoming.map(\.id))
-        let found = (try? context.fetch(FetchDescriptor<Page>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
+        let found = try fetch(FetchDescriptor<Page>(predicate: #Predicate { ids.contains($0.id) }), in: context)
         var byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for dto in incoming {
             let page: Page
@@ -182,35 +192,35 @@ enum SyncData {
             }
             write(dto, into: page, context: context)
         }
-        try? context.save()
+        try SyncData.save(context)
     }
 
     /// Collega le pagine arrivate ai loro genitori, quando tutte le pagine nuove esistono.
-    static func link(parents: [UUID: UUID?], in context: ModelContext) {
+    static func link(parents: [UUID: UUID?], in context: ModelContext) throws {
         guard !parents.isEmpty else { return }
-        let byID = Dictionary(allPages(context).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let byID = Dictionary(try allPages(context).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (id, parentID) in parents {
             guard let page = byID[id] else { continue }
             let parent = parentID.flatMap { byID[$0] }
             if page.parent?.id != parent?.id { page.parent = parent }
         }
-        try? context.save()
+        try SyncData.save(context)
     }
 
     /// Elimina le pagine eliminate dall'altra parte. Le sottopagine che non vanno eliminate
     /// (nuove da questa parte) salgono in cima invece di sparire con il genitore.
-    static func delete(_ ids: Set<UUID>, in context: ModelContext) {
+    static func delete(_ ids: Set<UUID>, in context: ModelContext) throws {
         guard !ids.isEmpty else { return }
-        let found = (try? context.fetch(FetchDescriptor<Page>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
+        let found = try fetch(FetchDescriptor<Page>(predicate: #Predicate { ids.contains($0.id) }), in: context)
         for page in found {
             for child in page.children ?? [] where !ids.contains(child.id) { child.parent = nil }
         }
         for page in found { context.delete(page) }
-        try? context.save()
+        try SyncData.save(context)
     }
 
-    static func page(_ id: UUID, in context: ModelContext) -> Page? {
-        try? context.fetch(FetchDescriptor<Page>(predicate: #Predicate { $0.id == id })).first
+    static func page(_ id: UUID, in context: ModelContext) throws -> Page? {
+        try fetch(FetchDescriptor<Page>(predicate: #Predicate { $0.id == id }), in: context).first
     }
 
     private static func write(_ dto: SyncPage, into page: Page, context: ModelContext) {
@@ -341,8 +351,8 @@ nonisolated struct SyncStudyRecord: Codable, Sendable {
 }
 
 enum SyncStudy {
-    static func subjects(_ context: ModelContext) -> [Subject] { (try? context.fetch(FetchDescriptor<Subject>())) ?? [] }
-    static func items(_ context: ModelContext) -> [StudyItem] { (try? context.fetch(FetchDescriptor<StudyItem>())) ?? [] }
+    static func subjects(_ context: ModelContext) throws -> [Subject] { try SyncData.fetch(FetchDescriptor<Subject>(), in: context) }
+    static func items(_ context: ModelContext) throws -> [StudyItem] { try SyncData.fetch(FetchDescriptor<StudyItem>(), in: context) }
 
     static func fingerprint(_ s: Subject) -> Data {
         var f = SyncFingerprint()
@@ -358,20 +368,20 @@ enum SyncStudy {
         return f.finish()
     }
 
-    static func manifest(_ context: ModelContext) -> SyncManifest {
+    static func manifest(_ context: ModelContext) throws -> SyncManifest {
         var result = SyncManifest()
-        for s in subjects(context) { result[s.id] = fingerprint(s) }
-        for i in items(context) { result[i.id] = fingerprint(i) }
+        for s in try subjects(context) { result[s.id] = fingerprint(s) }
+        for i in try items(context) { result[i.id] = fingerprint(i) }
         return result
     }
 
-    static func export(_ id: UUID, in context: ModelContext) -> SyncStudyRecord? {
-        if let s = try? context.fetch(FetchDescriptor<Subject>(predicate: #Predicate { $0.id == id })).first {
+    static func export(_ id: UUID, in context: ModelContext) throws -> SyncStudyRecord? {
+        if let s = try SyncData.fetch(FetchDescriptor<Subject>(predicate: #Predicate { $0.id == id }), in: context).first {
             return SyncStudyRecord(id: s.id, isSubject: true, updatedAt: s.createdAt, name: s.name, examDate: s.examDate, cfu: s.cfu,
                                    colorID: s.colorID, pageIDsRaw: s.pageIDsRaw, spaceID: s.spaceID, sortIndex: s.sortIndex,
                                    createdAt: s.createdAt, chatData: s.chatData)
         }
-        if let i = try? context.fetch(FetchDescriptor<StudyItem>(predicate: #Predicate { $0.id == id })).first {
+        if let i = try SyncData.fetch(FetchDescriptor<StudyItem>(predicate: #Predicate { $0.id == id }), in: context).first {
             return SyncStudyRecord(id: i.id, isSubject: false, updatedAt: i.updatedAt, createdAt: i.createdAt, kind: i.kind, text: i.text,
                                    pageID: i.pageID, blockID: i.blockID, resolvedAt: i.resolvedAt, subjectID: i.subjectID,
                                    title: i.title, payload: i.payload, failure: i.failure, request: i.request)
@@ -379,18 +389,18 @@ enum SyncStudy {
         return nil
     }
 
-    static func upsert(_ records: [SyncStudyRecord], in context: ModelContext) {
+    static func upsert(_ records: [SyncStudyRecord], in context: ModelContext) throws {
         for r in records {
             let id = r.id
             if r.isSubject {
-                let s = (try? context.fetch(FetchDescriptor<Subject>(predicate: #Predicate { $0.id == id })).first) ?? {
+                let s = try SyncData.fetch(FetchDescriptor<Subject>(predicate: #Predicate { $0.id == id }), in: context).first ?? {
                     let n = Subject(name: r.name, spaceID: r.spaceID); n.id = r.id; context.insert(n); return n
                 }()
                 s.name = r.name; s.examDate = r.examDate; s.cfu = r.cfu; s.colorID = r.colorID; s.pageIDsRaw = r.pageIDsRaw
                 s.spaceID = r.spaceID; s.sortIndex = r.sortIndex; s.createdAt = r.createdAt
                 if s.chatData != r.chatData { s.chatData = r.chatData }
             } else {
-                let i = (try? context.fetch(FetchDescriptor<StudyItem>(predicate: #Predicate { $0.id == id })).first) ?? {
+                let i = try SyncData.fetch(FetchDescriptor<StudyItem>(predicate: #Predicate { $0.id == id }), in: context).first ?? {
                     let n = StudyItem(kind: r.kind, text: r.text, pageID: r.pageID, blockID: r.blockID); n.id = r.id; context.insert(n); return n
                 }()
                 i.kind = r.kind; i.text = r.text; i.pageID = r.pageID; i.blockID = r.blockID; i.createdAt = r.createdAt
@@ -399,20 +409,20 @@ enum SyncStudy {
                 i.updatedAt = r.updatedAt; i.failure = r.failure; i.request = r.request
             }
         }
-        try? context.save()
+        try SyncData.save(context)
     }
 
-    static func delete(_ ids: Set<UUID>, in context: ModelContext) {
+    static func delete(_ ids: Set<UUID>, in context: ModelContext) throws {
         guard !ids.isEmpty else { return }
-        for s in subjects(context) where ids.contains(s.id) { context.delete(s) }
-        for i in items(context) where ids.contains(i.id) { context.delete(i) }
-        try? context.save()
+        for s in try subjects(context) where ids.contains(s.id) { context.delete(s) }
+        for i in try items(context) where ids.contains(i.id) { context.delete(i) }
+        try SyncData.save(context)
     }
 
     /// Manda i record chiesti e chiude con `studyDone`.
     static func send(_ ids: [UUID], from context: ModelContext, over channel: SyncChannel) async throws {
         for id in ids {
-            if let record = export(id, in: context) { try await channel.send(.study(record)) }
+            if let record = try export(id, in: context) { try await channel.send(.study(record)) }
         }
         try await channel.send(.studyDone)
     }

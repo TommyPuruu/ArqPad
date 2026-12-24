@@ -57,6 +57,7 @@ struct BlockListView: View {
                         .zIndex(segment.blocks.contains { editor.slash?.blockID == $0.id || editor.mention?.blockID == $0.id } ? 10 : 0)
                 } else if let block = segment.blocks.first {
                     BlockRowView(block: block, editor: editor, marker: markers[block.id])
+                        .background { ListenHighlight(block: block.id, color: Theme.accent).padding(.leading, blockGutterWidth) }
                         .id(block.id)
                         .zIndex(editor.slash?.blockID == block.id || editor.mention?.blockID == block.id ? 10 : 0)
                     if (block.kind == .toggle || block.isToggleHeading) && !block.isCollapsed && !editor.hasChildren(block) {
@@ -173,6 +174,7 @@ struct BlockRowView: View {
         }
         .padding(.top, metrics.topPadding(for: block.kind))
         .padding(.bottom, 1)
+        .overlay(alignment: .trailing) { MacFormulaChip(block: block, editor: editor) }
         .contentShape(Rectangle())
         .onHover { inside in
             hovering = inside
@@ -313,7 +315,7 @@ struct BlockRowView: View {
             turnInto.submenu = turnIntoMenu()
             menu.addItem(turnInto)
         }
-        if block.kind != .divider && block.kind != .equation && block.kind != .table && !block.kind.isMedia {
+        if block.kind != .divider && block.kind != .equation && block.kind != .graph && block.kind != .table && !block.kind.isMedia {
             let colorItem = NSMenuItem(title: "Colore", action: nil, keyEquivalent: "")
             colorItem.image = NSImage(systemSymbolName: "paintbrush", accessibilityDescription: nil)
             colorItem.submenu = colorMenu()
@@ -327,7 +329,7 @@ struct BlockRowView: View {
         link.keyEquivalentModifierMask = [.command, .control]
         menu.addItem(link)
         menu.addItem(ClosureMenuItem("Duplica", symbol: "plus.square.on.square", key: "d") { [editor, block] in editor.duplicate(block) })
-        if block.kind.isTextual || block.kind.isMedia || block.kind == .table || block.kind == .equation {
+        if block.kind.isTextual || block.kind.isMedia || block.kind == .table || block.kind == .equation || block.kind == .graph {
             menu.addItem(ClosureMenuItem("Copia come blocco sincronizzato", symbol: "arrow.triangle.2.circlepath") { [editor, block] in
                 editor.workspace.syncedClipboard = block.id
             })
@@ -584,6 +586,8 @@ struct BlockRowView: View {
             PageLinkView(block: block, editor: editor)
         case .equation:
             EquationBlockView(block: block, editor: editor, fontSize: metrics.bodySize)
+        case .graph:
+            GraphBlockView(block: block, editor: editor)
         case .table:
             TableBlockView(block: block, editor: editor, metrics: metrics)
         case .image, .video, .audio, .file, .pdf, .bookmark, .embed:
@@ -923,7 +927,7 @@ struct EquationBlockView: View {
     @State private var result: MathRenderer.Result?
     @State private var hovering = false
 
-    private var tex: String { block.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var tex: String { Typst.tex(block.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
     private var renderKey: MathRenderer.Key {
         let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
@@ -997,6 +1001,38 @@ struct EquationBlockView: View {
     }
 }
 
+/// Grafico nella pagina del Mac: un clic apre l'editor.
+struct GraphBlockView: View {
+    @Bindable var block: Block
+    let editor: EditorController
+
+    var body: some View {
+        GraphBlockContent(text: block.text, data: block.tableData)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+            .onTapGesture { editor.editingGraphBlockID = block.id }
+            #if DEBUG
+            // Prova: "-grafico-apri" mostra subito l'editor.
+            .task { if CommandLine.arguments.contains("-grafico-apri") { try? await Task.sleep(for: .seconds(2)); editor.editingGraphBlockID = block.id } }
+            #endif
+            .accessibilityElement(children: .combine)
+            .accessibilityAction { editor.editingGraphBlockID = block.id }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Apre l'editor del grafico")
+            .sheet(isPresented: Binding(get: { editor.editingGraphBlockID == block.id }, set: { if !$0, editor.editingGraphBlockID == block.id { editor.editingGraphBlockID = nil; editor.graphStrokes = [] } })) {
+                NavigationStack {
+                    GraphEditor(document: GraphDocument(text: block.text, data: block.tableData), strokes: editor.graphStrokes) { document in
+                        block.show(document)
+                        editor.page.touch()
+                        editor.graphStrokes = []
+                        editor.editingGraphBlockID = nil
+                    } onClose: { editor.graphStrokes = []; editor.editingGraphBlockID = nil }
+                }
+                .frame(minWidth: 820, idealWidth: 1060, minHeight: 560, idealHeight: 700)
+            }
+    }
+}
+
 struct BlockEquationEditor: View {
     @Binding var tex: String
     let onDone: () -> Void
@@ -1012,7 +1048,8 @@ struct BlockEquationEditor: View {
                 .padding(6)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.chip))
             HStack {
-                Link("Funzioni supportate", destination: URL(string: "https://katex.org/docs/supported.html")!)
+                Link("Come si scrive (Typst)", destination: URL(string: "https://typst.app/docs/reference/math/")!)
+                    .help("Va bene anche il LaTeX")
                     .font(.system(size: 11))
                 Spacer()
                 Button("Fatto ⌘↵", action: onDone)

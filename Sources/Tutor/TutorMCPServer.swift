@@ -11,7 +11,7 @@ nonisolated final class TutorMCPServer: @unchecked Sendable {
     let token = UUID().uuidString + UUID().uuidString
     private let queue = DispatchQueue(label: "quaderno.mcp")
     /// Esegue uno strumento sul thread principale e restituisce il testo del risultato.
-    var handleTool: @MainActor (_ name: String, _ arguments: [String: Any]) -> (text: String, isError: Bool) = { _, _ in ("", true) }
+    var handleTool: @MainActor (_ name: String, _ arguments: [String: Any]) async -> TutorTools.Output = { _, _ in TutorTools.Output(text: "", isError: true) }
 
     var url: String { "http://127.0.0.1:\(port)/mcp" }
 
@@ -95,8 +95,10 @@ nonisolated final class TutorMCPServer: @unchecked Sendable {
             case "tools/call":
                 let name = params["name"] as? String ?? ""
                 let args = params["arguments"] as? [String: Any] ?? [:]
-                let out = self.handleTool(name, args)
-                result = ["content": [["type": "text", "text": out.text]], "isError": out.isError]
+                let out = await self.handleTool(name, args)
+                var content: [[String: Any]] = [["type": "text", "text": out.text]]
+                if let image = out.image { content.append(["type": "image", "data": image.base64EncodedString(), "mimeType": "image/jpeg"]) }
+                result = ["content": content, "isError": out.isError]
             default:
                 let error: [String: Any] = ["jsonrpc": "2.0", "id": id ?? NSNull(), "error": ["code": -32601, "message": "Metodo sconosciuto: \(method)"]]
                 self.send(connection, status: "200 OK", body: try? JSONSerialization.data(withJSONObject: error))

@@ -88,6 +88,38 @@ final class Workspace {
         didSet { UserDefaults.standard.set(currentSpaceID?.uuidString ?? "", forKey: "currentSpaceID") }
     }
     var sidebarVisible = true
+    /// "Solo tela": la tela a schermo intero, senza barre né pulsanti.
+    private(set) var boardOnly = false
+    @ObservationIgnored private var beforeBoardOnly: (sidebar: Bool, fullScreen: Bool, window: NSWindow?) = (true, false, nil)
+    @ObservationIgnored private var fullScreenExit: NSObjectProtocol?
+
+    /// Entra ed esce rimettendo la barra laterale e la finestra com'erano. Uscire dallo schermo intero riporta anche i comandi.
+    func setBoardOnly(_ on: Bool) {
+        guard on != boardOnly else { return }
+        if on {
+            let window = NSApp.keyWindow ?? NSApp.mainWindow
+                ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain && $0.styleMask.contains(.resizable) }
+            beforeBoardOnly = (sidebarVisible, window?.styleMask.contains(.fullScreen) ?? false, window)
+            boardOnly = true
+            sidebarVisible = false
+            if let window, !beforeBoardOnly.fullScreen {
+                fullScreenExit = NotificationCenter.default.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.setBoardOnly(false) }
+                }
+                window.toggleFullScreen(nil)
+            }
+        } else {
+            // Prima si smette di ascoltare: uscire dallo schermo intero non deve richiamare questa funzione.
+            let listening = fullScreenExit
+            if let listening { NotificationCenter.default.removeObserver(listening) }
+            fullScreenExit = nil
+            boardOnly = false
+            sidebarVisible = beforeBoardOnly.sidebar
+            if listening != nil, let window = beforeBoardOnly.window, window.styleMask.contains(.fullScreen) {
+                DispatchQueue.main.async { if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) } }
+            }
+        }
+    }
     var sidebarWidth: CGFloat = 260
     /// Editor della pagina aperta: la barra strumenti lo usa per formattare.
     weak var currentEditor: EditorController?
@@ -186,6 +218,13 @@ final class Workspace {
     /// Apre un link interno: quaderno://page/<id>, con #<blocco> o ?view=<vista>.
     @discardableResult
     func handle(url: URL) -> Bool {
+        // Dai widget: la materia dell'esame o la Dashboard.
+        if url.scheme == "quaderno", url.host == "studio" { open(.dashboard); return true }
+        if url.scheme == "quaderno", url.host == "materia" {
+            let id = url.pathComponents.dropFirst().first.flatMap(UUID.init(uuidString:))
+            if let id, subjectWith(id) != nil { open(.subject(id)) } else { open(.dashboard) }
+            return true
+        }
         guard url.scheme == "quaderno", url.host == "page",
               let raw = url.pathComponents.dropFirst().first, let id = UUID(uuidString: raw) else { return false }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -202,6 +241,11 @@ final class Workspace {
         if currentPageID != target.id { open(target) }
         linkTarget = LinkTarget(pageID: target.id, blockID: blockID, viewID: viewID)
         return true
+    }
+
+    /// Quello che è arrivato da "Condividi → ArqPad" diventa pagine nella materia scelta.
+    func collectShared() {
+        ShareInbox.collect(context, page: { page(with: $0) }) { createPage(in: $0, open: false, addLink: false) }
     }
 
     func blockWith(_ id: UUID) -> Block? {

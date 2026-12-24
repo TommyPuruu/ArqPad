@@ -304,13 +304,15 @@ struct SidebarTagsSection: View {
 /// Disposizione a capo automatico per le pillole dei tag.
 struct SidebarChipFlow: Layout {
     var spacing: CGFloat = 6
+    /// Spazio tra una riga e l'altra; senza, lo stesso che c'è tra gli elementi.
+    var lineSpacing: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? 240
         var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
         for view in subviews {
             let size = view.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > width { x = 0; y += row + spacing; row = 0 }
+            if x > 0 && x + size.width > width { x = 0; y += row + (lineSpacing ?? spacing); row = 0 }
             x += size.width + spacing
             row = max(row, size.height)
         }
@@ -321,7 +323,7 @@ struct SidebarChipFlow: Layout {
         var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
         for view in subviews {
             let size = view.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX { x = bounds.minX; y += row + spacing; row = 0 }
+            if x > bounds.minX && x + size.width > bounds.maxX { x = bounds.minX; y += row + (lineSpacing ?? spacing); row = 0 }
             view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
             x += size.width + spacing
             row = max(row, size.height)
@@ -360,10 +362,12 @@ struct ColorTagChip: View {
 
 /// Tag in cima alla pagina, sotto il titolo: si aggiungono con "+" o scrivendo "#nome" nella descrizione,
 /// si tolgono con la "x" che compare passando sopra al tag.
-struct PageDetailsView: View {
+struct PageDetailsView<Lead: View>: View {
     let page: Page
     let workspace: Workspace
     var showAdd = true
+    /// Materia e stato di studio: vanno a capo insieme ai tag quando la pagina è stretta.
+    @ViewBuilder let lead: Lead
 
     @State private var adding = false
     @State private var draft = ""
@@ -372,11 +376,12 @@ struct PageDetailsView: View {
 
     var body: some View {
         let hashtags = page.hashtags
-        if !hashtags.isEmpty || showAdd || adding {
-            SidebarChipFlow(spacing: 6) {
+        if !hashtags.isEmpty || showAdd || adding || Lead.self != EmptyView.self {
+            SidebarChipFlow(spacing: 12, lineSpacing: 2) {
+                lead
                 ForEach(hashtags.prefix(30), id: \.self) { tag in
                     HStack(spacing: 2) {
-                        HashtagChip(tag: tag)
+                        Text("#" + tag).font(Look.detail).foregroundStyle(.secondary).frame(height: 22)
                         if hovered == tag {
                             Button { workspace.removeHashtag(tag, from: page) } label: {
                                 Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.tertiaryText)
@@ -416,17 +421,14 @@ struct PageDetailsView: View {
                     Button { adding = true; DispatchQueue.main.async { focused = true } } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
-                            Text(hashtags.isEmpty ? "Aggiungi tag" : "Tag").font(.system(size: 12))
+                            Text(hashtags.isEmpty ? "Aggiungi tag" : "Tag").font(Look.detail)
                         }
                         .foregroundStyle(Theme.tertiaryText)
-                        .padding(.horizontal, 6).frame(height: 20)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.divider, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                        .contentShape(Rectangle())
+                        .frame(height: 22).contentShape(.rect)
                     }
                     .buttonStyle(.plain).help("Aggiungi un tag alla pagina")
                 }
             }
-            .padding(.vertical, 2)
             .onChange(of: focused) { _, now in if !now, adding { commit(keepOpen: false) } }
         }
     }

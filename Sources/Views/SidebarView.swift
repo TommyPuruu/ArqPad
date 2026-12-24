@@ -42,15 +42,14 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    SidebarItem(symbol: "house.fill", title: "Home", tint: .orange, isActive: workspace.route == .home) {
+                    SidebarItem(symbol: "house", title: "Home", tint: Theme.accent, isActive: workspace.route == .home) {
                         workspace.open(.home)
                     }
                     if studentMode {
-                        SidebarItem(symbol: "graph.2d", title: "Dashboard", tint: Theme.accent, isActive: workspace.route == .dashboard || workspace.route.isSubject) {
+                        SidebarItem(symbol: "graduationcap", title: "Dashboard", tint: Theme.accent, isActive: workspace.route == .dashboard || workspace.route.isSubject) {
                             workspace.open(.dashboard)
                         }
                     }
-
 
                     if showFavorites && !favorites.isEmpty {
                         SectionHeader(title: "Preferiti", collapsed: $favoritesCollapsed)
@@ -80,7 +79,7 @@ struct SidebarView: View {
                         Button { withAnimation(.easeOut(duration: 0.15)) { showAllPrivate.toggle() } } label: {
                             Text(showAllPrivate ? "Mostra meno" : "Mostra altre \(all.count - limit)")
                                 .font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
-                                .padding(.leading, 30).frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                                .padding(.leading, 38).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).hoverBackground(cornerRadius: 8)
@@ -89,20 +88,15 @@ struct SidebarView: View {
                     Menu {
                         NewItemMenu(parent: nil)
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus").font(.system(size: 13)).frame(width: 22, height: 22)
-                            Text("Aggiungi").font(.system(size: 14, weight: .medium))
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundStyle(Theme.secondaryText)
-                        .padding(.leading, 6).frame(height: 30).contentShape(Rectangle())
+                        SidebarItemLabel(symbol: "plus", title: "Aggiungi", dimmed: true)
                     }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).hoverBackground(cornerRadius: 8)
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).hoverBackground(cornerRadius: Look.sideRadius)
 
                     if showTrashRow {
-                    SidebarItem(symbol: "trash", title: "Eliminati di recente", tint: Theme.accent, count: trashedCount) {
+                    SidebarItem(symbol: "trash", title: "Eliminati di recente", count: trashedCount) {
                         showTrash = true
                     }
+                    .padding(.top, 16)
                     .popover(isPresented: $showTrash, arrowEdge: .trailing) {
                         TrashView().environment(workspace)
                     }
@@ -125,7 +119,7 @@ struct SidebarView: View {
                     Image(systemName: "questionmark.circle").font(.system(size: 14)).foregroundStyle(Theme.secondaryText)
                         .frame(width: 26, height: 26).contentShape(Rectangle())
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().hoverBackground().help("Aiuto")
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().hoverBackground().help("Aiuto").accessibilityLabel("Aiuto")
                 .popover(isPresented: $showShortcuts, arrowEdge: .top) { ShortcutsHelp() }
             }
             .padding(.leading, 8).padding(.trailing, 10).padding(.bottom, 8).padding(.top, 4)
@@ -143,43 +137,7 @@ struct SidebarView: View {
         return ((try? workspace.context.fetch(descriptor)) ?? []).filter { workspace.isInCurrentSpace($0) }.count
     }
 
-    private var topStrip: some View {
-        HStack(spacing: 2) {
-            Spacer()
-            GhostIconButton(systemName: "sidebar.left", size: 15, help: "Chiudi barra laterale (⌘\\)") {
-                withAnimation(.easeOut(duration: 0.2)) { workspace.sidebarVisible = false }
-            }
-            GhostIconButton(systemName: "square.and.pencil", size: 15, help: "Nuova pagina (⌘N)") {
-                workspace.createPage()
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 38)
-        .background(WindowDragArea())
-    }
-
-    private var searchField: some View {
-        Button { workspace.isSearchPresented = true } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(.system(size: 12))
-                Text("Cerca").font(.system(size: 14))
-                Spacer()
-                Text("⌘F")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.chip))
-            }
-            .foregroundStyle(Theme.tertiaryText)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.divider))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var personalName: String { workspaceName.isEmpty ? "Quaderno di \(userName)" : workspaceName }
+    private var personalName: String { workspaceName.isEmpty ? "ArqPad di \(userName)" : workspaceName }
     private var displayName: String { workspace.currentSpace?.displayTitle ?? personalName }
 
     private var workspaceRow: some View {
@@ -211,7 +169,7 @@ struct SidebarView: View {
         .buttonStyle(.plain)
         .hoverBackground(cornerRadius: 6)
         .popover(isPresented: $showSwitcher, arrowEdge: .top) {
-            WorkspaceSwitcher(name: $workspaceName, defaultName: "Quaderno di \(userName)", spaces: spaces,
+            WorkspaceSwitcher(name: $workspaceName, defaultName: "ArqPad di \(userName)", spaces: spaces,
                               onNewTeamspace: { showSwitcher = false; showNewSpace = true }) { showSwitcher = false }
                 .environment(workspace)
         }
@@ -243,7 +201,7 @@ struct SectionHeader: View {
             } label: {
                 HStack(spacing: 4) {
                     Text(title)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(Look.sideHeader)
                         .foregroundStyle(Theme.secondaryText)
                     if collapsed != nil, hovering || collapsed?.wrappedValue == true {
                         Image(systemName: "chevron.right")
@@ -271,9 +229,9 @@ struct SectionHeader: View {
                 .help("Aggiungi una pagina")
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
         .frame(height: 24)
-        .padding(.top, 12)
+        .padding(.top, 14)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
@@ -294,7 +252,7 @@ struct SidebarItemLabel: View {
                 .frame(width: 22, height: 22)
                 .foregroundStyle(tint)
             Text(title)
-                .font(.system(size: 13, weight: isActive ? .semibold : .regular))
+                .font(Look.sideRow.weight(isActive ? .semibold : .regular))
                 .foregroundStyle(dimmed ? Theme.secondaryText : Theme.text)
             Spacer()
             if let count, count > 0 {
@@ -302,7 +260,7 @@ struct SidebarItemLabel: View {
             }
         }
         .padding(.leading, 8).padding(.trailing, 10)
-        .frame(height: 32)
+        .frame(height: Look.sideRowHeight)
         .contentShape(Rectangle())
     }
 }
@@ -321,7 +279,9 @@ struct SidebarItem: View {
             SidebarItemLabel(symbol: symbol, title: title, tint: tint, count: count, isActive: isActive, dimmed: dimmed)
         }
         .buttonStyle(.plain)
-        .hoverBackground(cornerRadius: 8, isActive: isActive)
+        .background(isActive ? Look.selection : .clear, in: .rect(cornerRadius: Look.sideRadius, style: .continuous))
+        .hoverBackground(cornerRadius: Look.sideRadius)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
@@ -343,7 +303,7 @@ struct PageTreeRow: View {
                     Text("Nessuna pagina all'interno")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.tertiaryText)
-                        .padding(.leading, CGFloat(depth + 1) * 16 + 34)
+                        .padding(.leading, CGFloat(depth + 1) * 16 + 38)
                         .frame(height: 26)
                 } else {
                     ForEach(children, id: \.id) { child in
@@ -354,46 +314,49 @@ struct PageTreeRow: View {
         }
     }
 
-    private var isSelected: Bool {
-        if workspace.currentPageID == page.id { return true }
+    private var isSelected: Bool { workspace.currentPageID == page.id }
+
+    /// La cartella della pagina aperta: in grigio, così di giallo c'è solo la pagina.
+    private var holdsCurrent: Bool {
         // Con la colonna elenco attiva, la cartella resta selezionata come in Note.
         guard UserDefaults.standard.object(forKey: "showFolderList") as? Bool ?? true, !workspace.folderListCollapsed, page.isFolder,
               let id = workspace.currentPageID, let current = workspace.page(with: id) else { return false }
         return current.parent?.id == page.id
     }
 
+    private func openPage(newTab: Bool) {
+        let listMode = (UserDefaults.standard.string(forKey: "folderViewStyle") ?? "list") == "list"
+            && (UserDefaults.standard.object(forKey: "showFolderList") as? Bool ?? true)
+        if page.isFolder, listMode, let recent = page.visibleChildren.max(by: { $0.updatedAt < $1.updatedAt }) {
+            // Come in Note: la cartella mostra l'elenco e apre la pagina più recente.
+            workspace.folderListCollapsed = false
+            workspace.open(recent, newTab: newTab)
+        } else {
+            workspace.open(page, newTab: newTab)
+        }
+    }
+
     private var hasChildren: Bool { !page.visibleChildren.isEmpty }
 
     private var row: some View {
         HStack(spacing: 4) {
-            // Freccia sempre visibile per chi ha pagine dentro, come le cartelle di Note.
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) { page.isExpanded.toggle() }
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Theme.secondaryText)
-                    .rotationEffect(.degrees(page.isExpanded ? 90 : 0))
-                    .frame(width: 14, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .opacity(hasChildren || hovering ? 1 : 0)
-
             PageGlyph(page: page, size: 15)
                 .frame(width: 22, height: 22)
 
             Text(page.displayTitle)
-                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                .font(Look.sideRow.weight(isSelected ? .semibold : .regular))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
-                .padding(.leading, 2)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { openPage(newTab: false) }
+                .padding(.leading, 4)
             TagDots(page: page)
             Spacer(minLength: 0)
             if !hovering, page.isFolder {
                 Text("\(page.visibleChildren.count)")
                     .font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
-                    .padding(.trailing, 6)
+                    // Senza freccia il numero sta nella stessa colonna degli altri.
+                    .padding(.trailing, hasChildren ? 0 : 6)
             }
 
             if hovering {
@@ -424,28 +387,33 @@ struct PageTreeRow: View {
                 .hoverBackground()
                 .help("Aggiungi una pagina all'interno (clic) o una cartella/database (tieni premuto)")
             }
+
+            // La freccia sta a destra, come sull'iPad: così tutte le icone restano in colonna.
+            if hasChildren || hovering || page.isExpanded {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { page.isExpanded.toggle() }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Theme.secondaryText)
+                        .rotationEffect(.degrees(page.isExpanded ? 90 : 0))
+                        .frame(width: 18, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(page.isExpanded ? "Chiudi" : "Apri sottopagine")
+            }
         }
-        .padding(.leading, CGFloat(depth) * 16 + 2)
+        .padding(.leading, CGFloat(depth) * 16 + 8)
         .padding(.trailing, 4)
-        .frame(height: 32)
+        .frame(height: Look.sideRowHeight)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(dropTargeted ? Theme.accent.opacity(0.18) : (isSelected ? Theme.selected : (hovering ? Theme.hover : .clear)))
+            RoundedRectangle(cornerRadius: Look.sideRadius, style: .continuous)
+                .fill(dropTargeted ? Theme.accent.opacity(0.18) : (isSelected ? Look.selection : (holdsCurrent ? Theme.selected : (hovering ? Theme.hover : .clear))))
         )
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture {
-            let newTab = NSEvent.modifierFlags.contains(.command)
-            let listMode = (UserDefaults.standard.string(forKey: "folderViewStyle") ?? "list") == "list"
-                && (UserDefaults.standard.object(forKey: "showFolderList") as? Bool ?? true)
-            if page.isFolder, listMode, let recent = page.visibleChildren.max(by: { $0.updatedAt < $1.updatedAt }) {
-                // Come in Note: la cartella mostra l'elenco e apre la pagina più recente.
-                workspace.folderListCollapsed = false
-                workspace.open(recent, newTab: newTab)
-            } else {
-                workspace.open(page, newTab: newTab)
-            }
-        }
+        .onTapGesture { openPage(newTab: NSEvent.modifierFlags.contains(.command)) }
         .contextMenu { menuItems }
         .popover(isPresented: $renaming, arrowEdge: .trailing) {
             HStack(spacing: 6) {

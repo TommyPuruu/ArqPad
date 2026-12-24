@@ -7,6 +7,9 @@ struct PageView: View {
     @State private var editor: EditorController
     /// Altezza della data in cima: l'inchiostro dell'iPad parte da sotto, dove inizia la pagina.
     @State private var inkTop: CGFloat = 0
+    @State private var inkBottom: CGFloat = 0
+    /// Dove finisce il testo nel foglio.
+    @State private var textBottom: CGFloat = 0
     @State private var hoveringHeader = false
     @State private var showIconPicker = false
     @State private var showCoverPicker = false
@@ -77,6 +80,7 @@ struct PageView: View {
                                 .frame(width: layout.contentWidth + blockGutterWidth, alignment: .leading)
                                 .padding(.leading, layout.leading - blockGutterWidth)
                                 .allowsHitTesting(!page.isLocked)
+                                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("foglio-inchiostro")).maxY } action: { textBottom = $0 }
                                 .onChange(of: page.isLocked) { _, locked in
                                     // Bloccando la pagina il cursore esce dal testo.
                                     if locked { NSApp.keyWindow?.makeFirstResponder(nil) }
@@ -88,19 +92,30 @@ struct PageView: View {
                             .contentShape(Rectangle())
                             .onTapGesture { editor.clickBelowContent() }
                     }
+                    .coordinateSpace(.named("foglio-inchiostro"))
                     .frame(width: geo.size.width, alignment: .leading)
-                    .frame(minHeight: geo.size.height, alignment: .top)
+                    .frame(minHeight: max(geo.size.height, page.inkData == nil ? 0 : inkTop + inkBottom + 60), alignment: .top)
                     // Quadretti o righe scelti sull'iPad.
                     .background { PaperBackground(style: PaperStyle(raw: page.paperRaw)) }
                     // Inchiostro scritto con Apple Pencil sull'iPad: qui si guarda soltanto.
                     .overlay(alignment: .topLeading) {
                         if let ink = page.inkData, !page.isDatabase, !page.isFolder {
-                            PageInkOverlay(data: ink)
+                            PageInkOverlay(data: ink) { inkBottom = $0 }
                                 .offset(x: layout.leading, y: inkTop)
+                            InkHitLayer(page: page, color: Theme.accent)
+                                .offset(x: layout.leading, y: inkTop)
+                            InkListenLayer(page: page, color: Theme.accent)
+                                .offset(x: layout.leading, y: inkTop)
+                            if !page.isLocked {
+                                InkEqualsLayer(data: ink) { editor.offer(textHeight: textBottom - inkTop) }
+                                    .offset(x: layout.leading, y: inkTop)
+                            }
                         }
                     }
                 }
                 .scrollIndicators(.automatic)
+                // Il cursore non finisce mai sotto la barra di scrittura.
+                .safeAreaPadding(.bottom, canWrite ? WriteBarSize.reserved : 0)
                 .onChange(of: workspace.linkTarget, initial: true) { _, target in
                     guard let target, target.pageID == page.id, let blockID = target.blockID,
                           editor.block(with: blockID) != nil else { return }
@@ -113,11 +128,36 @@ struct PageView: View {
                         withAnimation(.easeOut(duration: 0.6)) { if editor.flashBlockID == blockID { editor.flashBlockID = nil } }
                     }
                 }
+                .onChange(of: InkText.shared.target?.page, initial: true) { _, target in
+                    guard target == page.id else { return }
+                    Task { @MainActor in
+                        // Prima la pagina si allunga per contenere l'inchiostro, poi si scorre: al contrario si finiva nel vuoto.
+                        for _ in 0..<30 where inkBottom == 0 { try? await Task.sleep(for: .milliseconds(100)) }
+                        try? await Task.sleep(for: .milliseconds(300))
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(InkHitLayer.anchor, anchor: .center) }
+                    }
+                }
                 .onChange(of: editor.scrollTarget) { _, target in
                     guard let target else { return }
                     withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .top) }
                     editor.scrollTarget = nil
                 }
+                }
+            }
+            // Al centro della pagina, non della finestra: accanto può esserci l'elenco della cartella.
+            .overlay(alignment: .bottom) {
+                // Come in Notion i chip "Inizia con" stanno in fondo alla pagina vuota.
+                if isBlankPage {
+                    EmptyPageChips(page: page, workspace: workspace).padding(.bottom, WriteBarSize.reserved + 14)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                // Il menu dei blocchi e quello delle menzioni si aprono sotto il cursore: la barra non deve coprirli.
+                if canWrite {
+                    let covered = editor.slash != nil || editor.mention != nil
+                    MacWriteBar(page: page, editor: editor, workspace: workspace)
+                        .opacity(covered ? 0 : 1).allowsHitTesting(!covered).accessibilityHidden(covered)
+                        .animation(.smooth(duration: 0.15), value: covered)
                 }
             }
             }
@@ -137,10 +177,9 @@ struct PageView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            // Come in Notion i chip "Inizia con" stanno in fondo alla pagina vuota.
-            if isBlankPage {
-                EmptyPageChips(page: page, workspace: workspace).padding(.bottom, 28)
-            }
+            // Sopra la barra di scrittura.
+            ListenPill(page: page, blockID: editor.focusedBlockID) { (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectedRange().location }
+                .padding(.bottom, WriteBarSize.reserved + 6)
         }
         .overlay(alignment: .topTrailing) {
             if showFind { FindBar(editor: editor, isPresented: $showFind).padding(.top, 12).padding(.trailing, 16).transition(.move(edge: .top).combined(with: .opacity)) }
@@ -174,9 +213,12 @@ struct PageView: View {
 
     // MARK: Icona, pulsanti e titolo
 
+    /// Dove si scrive c'è la barra di scrittura: non nei database, nelle cartelle, nei PDF e nelle pagine bloccate.
+    private var canWrite: Bool { !page.isLocked && !page.isDatabase && !page.isFolder && page.standalonePDFBlock == nil }
+
     /// Pagina appena creata: nessun contenuto, quindi si mostrano i chip "Inizia con" come in Notion.
     private var isBlankPage: Bool {
-        guard !page.isDatabase, !page.isDatabaseRow, !page.isLocked, !page.isTeamspace, !page.isFolder else { return false }
+        guard !page.isDatabase, !page.isDatabaseRow, !page.isLocked, !page.isTeamspace, !page.isFolder, page.inkData == nil else { return false }
         let blocks = page.blocks ?? []
         return blocks.count <= 1 && blocks.allSatisfy { $0.kind == .text && $0.text.isEmpty }
     }
@@ -186,38 +228,41 @@ struct PageView: View {
     private var studyStatusRow: some View {
         if UserDefaults.standard.bool(forKey: "studentMode"), !page.isFolder, !page.isDatabase, !page.isDatabaseRow,
            let subject = workspace.subject(containing: page) {
-            HStack(spacing: 6) {
-                Button { workspace.open(.subject(subject.id)) } label: {
-                    Label(subject.name, systemImage: "graduationcap")
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(subject.color)
-                        .padding(.horizontal, 8).frame(height: 22)
-                        .background(Capsule().fill(subject.color.opacity(0.15)))
+            Button { workspace.open(.subject(subject.id)) } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "graduationcap").foregroundStyle(subject.color)
+                    Text(subject.name).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .help("Apri la materia")
-                TopicStatusMenu(page: page, showsTitle: true)
+                .font(Look.detail)
+                .frame(height: 22).contentShape(.rect)
             }
-            .padding(.vertical, 2)
+            .buttonStyle(.plain)
+            .help("Apri la materia")
+            TopicStatusMenu(page: page, showsTitle: true)
         }
     }
 
     /// Intestazione senza copertina: icona a sinistra, a destra titolo, tag e descrizione.
     private func header(layout: ColumnLayout) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 18) {
-                iconTile
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 12) {
+                    if !page.icon.isEmpty { iconTile }
                     titleField
-                    PageDetailsView(page: page, workspace: workspace, showAdd: !page.isLocked)
-                    studyStatusRow
-                    descriptionField
                 }
-                .padding(.top, 2)
+                // Una riga discreta: materia, stato di studio e tag.
+                PageDetailsView(page: page, workspace: workspace, showAdd: !page.isLocked) { studyStatusRow }
+                .padding(.leading, 3)
+                descriptionField.padding(.leading, 3)
             }
             .padding(.top, 22)
-            .padding(.bottom, 10)
+            .padding(.bottom, belowHeader)
 
             HStack(spacing: 2) {
+                if page.icon.isEmpty && !page.isLocked {
+                    headerButton("face.smiling", "Aggiungi icona") { showIconPicker = true }
+                        .popover(isPresented: $showIconPicker, arrowEdge: .bottom) { iconPicker }
+                }
                 if page.openComments(on: nil).isEmpty && !addingComment {
                     headerButton("bubble.left", "Aggiungi commento") { addingComment = true }
                 }
@@ -234,30 +279,28 @@ struct PageView: View {
         .onHover { hoveringHeader = $0 }
     }
 
-    /// Riquadro dell'icona: un clic apre il selettore delle icone di Apple.
+    /// Con l'inchiostro dell'iPad il testo resta all'altezza di prima dell'intestazione nuova: i tratti cadono dove cadevano.
+    private var belowHeader: CGFloat {
+        guard page.inkData != nil else { return 10 }
+        let inSubject = UserDefaults.standard.bool(forKey: "studentMode") && !page.isDatabaseRow && workspace.subject(containing: page) != nil
+        return inSubject ? 35 : 4
+    }
+
+    /// L'icona accanto al titolo: un clic apre il selettore delle icone di Apple.
     private var iconTile: some View {
         Button { showIconPicker = true } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(page.icon.isEmpty ? Color.clear : Theme.chip)
-                if page.icon.isEmpty {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Theme.divider, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    Image(systemName: "plus").font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(Theme.tertiaryText)
-                        .opacity(hoveringHeader ? 1 : 0.5)
-                } else {
-                    IconView(page.icon).font(.system(size: 38))
-                }
-            }
-            .frame(width: 72, height: 72)
-            .contentShape(Rectangle())
+            IconView(page.icon).font(.system(size: 30))
+                .frame(minWidth: 36, minHeight: 40)
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .help(page.icon.isEmpty ? "Aggiungi icona" : "Cambia icona")
-        .popover(isPresented: $showIconPicker, arrowEdge: .bottom) {
-            IconPicker(onPick: { page.icon = $0 }, onRemove: page.icon.isEmpty ? nil : { page.icon = "" })
-        }
+        .help("Cambia icona")
+        .accessibilityLabel("Cambia icona")
+        .popover(isPresented: $showIconPicker, arrowEdge: .bottom) { iconPicker }
+    }
+
+    private var iconPicker: some View {
+        IconPicker(onPick: { page.icon = $0 }, onRemove: page.icon.isEmpty ? nil : { page.icon = "" })
     }
 
     private var titleField: some View {

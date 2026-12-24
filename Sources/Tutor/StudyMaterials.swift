@@ -68,11 +68,11 @@ enum MaterialBuilder {
         let kind = options.kind
         switch kind {
         case .flashcards:
-            lines.append("Prepara \(options.count) flashcard per la materia «\(subject.name)»: davanti una domanda o un concetto, dietro la risposta breve e precisa.")
+            lines.append("Prepara \(options.count) flashcard per la materia «\(subject.name)»: davanti una sola domanda precisa, dietro la risposta breve. Ogni carta verifica una cosa sola e si capisce anche da sola; alterna definizioni, perché, confronti e applicazioni, non solo formule da ricordare.")
         case .quiz:
-            lines.append("Prepara un quiz di \(options.count) domande a scelta multipla (4 opzioni, una sola giusta) per la materia «\(subject.name)», difficoltà \(options.difficulty.lowercased()). Le opzioni sbagliate devono essere plausibili.")
+            lines.append("Prepara un quiz di \(options.count) domande a scelta multipla (4 opzioni, una sola giusta) per la materia «\(subject.name)», difficoltà \(options.difficulty.lowercased()). Le opzioni sbagliate nascono da errori tipici degli studenti e hanno lunghezza simile a quella giusta. Risolvi ogni domanda prima di scegliere la risposta giusta, varia la sua posizione, e nella spiegazione, in poche frasi, di' perché è giusta e quale errore porta alle altre.")
         case .exercises:
-            lines.append("Prepara \(options.count) esercizi per la materia «\(subject.name)», difficoltà \(options.difficulty.lowercased()), ognuno con la soluzione completa passo per passo.")
+            lines.append("Prepara \(options.count) esercizi per la materia «\(subject.name)», difficoltà \(options.difficulty.lowercased()), dal più semplice al più difficile, ognuno con la soluzione completa passo per passo. Controlla i calcoli e che i dati bastino per risolverlo.")
         case .simulation:
             let source = options.sourcePageID.flatMap { workspace.page(with: $0) }
             lines.append("Prepara una NUOVA simulazione d'esame per la materia «\(subject.name)».")
@@ -82,7 +82,7 @@ enum MaterialBuilder {
         case .plan:
             let exam = subject.examDate.map { $0.formatted(date: .complete, time: .omitted) } ?? "non ancora fissata (chiedi di fissarla nelle note del piano)"
             lines.append("Prepara un piano di studio giorno per giorno per la materia «\(subject.name)», da oggi (\(Date().formatted(date: .complete, time: .omitted))) all'esame (\(exam)), con circa \(options.hoursPerDay) ore al giorno.")
-            lines.append("Dai la precedenza agli argomenti Da studiare e Non capito, lascia gli ultimi giorni al ripasso e alle simulazioni. Per ogni giorno indica gli argomenti (con il titolo della pagina) e cosa fare.")
+            lines.append("Dai la precedenza agli argomenti Da studiare e Non capito, lascia gli ultimi giorni al ripasso e alle simulazioni. Per ogni giorno indica gli argomenti (con il titolo della pagina) e cosa fare. Alterna studio nuovo, esercizi e richiami degli argomenti dei giorni prima (dopo circa 1, 3 e 7 giorni). Usa situazione_studio per vedere i punti deboli.")
         case .summary:
             lines.append("Prepara un riassunto chiaro della materia «\(subject.name)» con i concetti chiave, le definizioni e i collegamenti tra gli argomenti.")
         case .formulas:
@@ -92,7 +92,7 @@ enum MaterialBuilder {
         }
         lines += extraLines(options)
         if !pages.isEmpty {
-            lines.append("\nArgomenti da usare (leggili con leggi_pagina prima di scrivere):")
+            lines.append("\nArgomenti da usare (prima di scrivere leggili con leggi_pagina, e gli allegati con leggi_documento):")
             for page in pages.prefix(80) {
                 lines.append("- \(page.displayTitle) [\(page.topicStatus.title)] (id: \(page.id.uuidString))")
             }
@@ -101,13 +101,26 @@ enum MaterialBuilder {
         if !options.notes.trimmingCharacters(in: .whitespaces).isEmpty {
             lines.append("Indicazioni dell'utente: \(options.notes)")
         }
-        lines.append("""
-
-        Scrittura: Markdown semplice (titoli con #, elenchi con -, grassetto). Le formule vanno in LaTeX su una riga da sola, tra $$ e $$; nel testo normale non usare il simbolo $ (scrivi x², √, π…). Niente emoji.
-        Rispondi SOLO in questo formato, senza testo prima o dopo: ogni campo inizia con una riga che contiene solo la sua etichetta (che comincia con @@) e il contenuto va nelle righe seguenti.
-        """)
-        lines.append(format(kind))
+        lines.append(outputRules(kind))
         return lines.joined(separator: "\n")
+    }
+
+    /// Come scrivere e in che formato rispondere.
+    static func outputRules(_ kind: MaterialKind) -> String {
+        """
+
+        Scrittura: Markdown semplice (titoli con #, elenchi con -, grassetto, tabelle). Niente emoji.
+        \(TutorPrompt.mathRules)
+        Rispondi SOLO in questo formato, senza testo prima o dopo: ogni campo inizia con una riga che contiene solo la sua etichetta (che comincia con @@) e il contenuto va nelle righe seguenti.
+        \(format(kind))
+        """
+    }
+
+    /// Le richieste salvate dalle versioni precedenti chiedevano formule in caratteri normali: rifacendo il materiale si usa la regola nuova.
+    static func upgraded(_ request: String) -> String {
+        request.replacingOccurrences(
+            of: "Le formule vanno in LaTeX su una riga da sola, tra $$ e $$; nel testo normale non usare il simbolo $ (scrivi x², √, π…). Niente emoji.",
+            with: "Niente emoji.\n" + TutorPrompt.mathRules)
     }
 
     /// Le opzioni scelte nella finestra, come istruzioni per Claude.
@@ -276,7 +289,7 @@ extension Workspace {
         let tutor = tutor(for: subject)
         Task {
             do {
-                let text = try await tutor.generate(item.request)
+                let text = try await tutor.generate(MaterialBuilder.upgraded(item.request))
                 try MaterialBuilder.apply(text, to: item)
             } catch {
                 item.failure = error.localizedDescription

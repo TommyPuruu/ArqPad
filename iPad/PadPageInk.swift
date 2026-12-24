@@ -32,7 +32,7 @@ final class PadInkContainer: UIView {
 
 /// Inchiostro sopra tutta la pagina: una tela trasparente grande quanto lo schermo, che segue lo scorrimento
 /// del foglio (PencilKit disegna solo la parte visibile: veloce, poca memoria e niente lampeggi).
-/// Apple Pencil scrive appena tocca la pagina (e si accende la barra degli strumenti); il dito scorre
+/// Apple Pencil scrive appena tocca la pagina (e si accende la barra della penna); il dito scorre
 /// e scrive il testo come sempre. Lo scarabocchio veloce cancella, due dita annullano, tre ripetono.
 struct PadPageInk: UIViewRepresentable {
     let page: Page
@@ -47,8 +47,6 @@ struct PadPageInk: UIViewRepresentable {
     /// Pizzico in corso (solo vista, non si scrive): lo mostra PencilKit, attorno al punto tra le dita.
     var pinch: CGFloat = 1
     var pinchPoint: CGPoint = .zero
-    /// Versione degli strumenti scelti: cambiandola si rifà la tavolozza.
-    var toolsVersion = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(page: page, store: store) }
 
@@ -79,10 +77,15 @@ struct PadPageInk: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.canvas = canvas
         canvas.whenIdle = { [weak coordinator] work in coordinator?.whenIdle("evidenziatore", work) }
+        canvas.onSelection = { if store.selectedInk != $0 { store.selectedInk = $0 } }
+        canvas.onEquals = { [weak canvas] found in
+            guard let canvas, !page.isLocked else { return }
+            GraphOfferPopover.present(found, in: canvas, at: { $0.applying(CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)) }, actions: store.offer(in: page))
+        }
         canvas.onStrokeCancelled = { [weak coordinator] in coordinator?.strokeCancelled() }
         canvas.onPencilTouch = { [weak coordinator] in
             guard !locked, !store.inkMode else { return }
-            // La modalità penna cambia la pagina e apre la tavolozza: si accende quando il primo tratto è finito.
+            // La modalità penna cambia la pagina e apre la sua barra: si accende quando il primo tratto è finito.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 coordinator?.whenIdle("penna") {
                     guard !store.inkMode else { return }
@@ -156,8 +159,7 @@ struct PadPageInk: UIViewRepresentable {
         canvas.isUserInteractionEnabled = !page.isLocked
         canvas.fingerPassesThrough = !active
         coordinator.gestures.isEnabled = active
-        coordinator.refreshPicker(toolsVersion)
-        coordinator.showPicker(active)
+        coordinator.showPen(active)
         if !active { coordinator.saveNow(closing: true) }
     }
 
@@ -165,8 +167,13 @@ struct PadPageInk: UIViewRepresentable {
         coordinator.abandonStroke()
         coordinator.gestures.remove()
         coordinator.detach()
-        coordinator.showPicker(false)
+        coordinator.showPen(false)
         coordinator.saveNow(closing: true)
+        // Si leggono con calma le parole appena scritte, per trovarle con la ricerca.
+        if coordinator.wrote {
+            let container = coordinator.store.context.container, id = coordinator.page.id
+            Task { try? await Task.sleep(for: .seconds(4)); InkText.shared.refresh(container, page: id) }
+        }
     }
 
     @MainActor
@@ -230,6 +237,7 @@ struct PadPageInk: UIViewRepresentable {
             PadInkLog.write("INIZIO tratto")
             #endif
             drawing = true
+            PadPen.shared.closePanel()
             setFingerGestures(enabled: false)
         }
 
@@ -276,58 +284,27 @@ struct PadPageInk: UIViewRepresentable {
         }
 
         let gestures = PadInkGestures()
-        private var picker: PKToolPicker?
-        private var pickerVisible = false
+        private var penVisible = false
 
-        private var pickerVersion = 0
-
-        func refreshPicker(_ version: Int) {
-            guard version != pickerVersion else { return }
-            pickerVersion = version
-            guard let old = picker, let canvas else { return }
-            let wasVisible = pickerVisible
-            showPicker(false)
-            old.removeObserver(canvas)
-            picker = nil
-            if wasVisible { showPicker(true) }
-        }
-
-        /// Palette di Apple in modalità penna; nascosta quando si torna al testo.
-        func showPicker(_ visible: Bool) {
-            guard let canvas, visible != pickerVisible else { return }
-            pickerVisible = visible
-            if visible {
-                let picker = picker ?? PadToolPicker.make()
-                self.picker = picker
-                picker.addObserver(canvas)
-                picker.setVisible(true, forFirstResponder: canvas)
-                #if DEBUG
-                // Prova: "-prima-penna" sceglie la prima penna della tavolozza (non il lazo rimasto da prove precedenti).
-                if ProcessInfo.processInfo.arguments.contains("-prima-penna"),
-                   let first = picker.toolItems.first(where: { $0 is PKToolPickerInkingItem }) {
-                    picker.selectedToolItemIdentifier = first.identifier
+        /// In modalità penna la tela tiene la tastiera esterna (annulla, menu del lazo).
+        func showPen(_ visible: Bool) {
+            guard visible != penVisible else { return }
+            penVisible = visible
+            // Fuori dall'aggiornamento di SwiftUI: prendere la tastiera nel mezzo gli fa perdere il cambio della barra.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let canvas = self.canvas, self.penVisible == visible else { return }
+                canvas.penActive = visible
+                if visible {
+                    #if DEBUG
+                    PadPen.shared.debugStart()
+                    #endif
+                    canvas.becomeFirstResponder()
+                } else {
+                    canvas.resignFirstResponder()
                 }
-                #endif
-                #if DEBUG
-                // Prova: "-poi-strumento <tipo>" passa a quello strumento dopo 6 secondi.
-                let args = ProcessInfo.processInfo.arguments
-                if let i = args.firstIndex(of: "-poi-strumento"), i + 1 < args.count {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-                        if let item = picker.toolItems.first(where: { $0.identifier.hasPrefix("arqpad.\(args[i + 1]).") }) {
-                            picker.selectedToolItemIdentifier = item.identifier
-                            PadInkLog.write("STRUMENTO \(item.identifier)")
-                        }
-                    }
-                }
-                #endif
-                canvas.toolPicker = picker
-                canvas.becomeFirstResponder()
-            } else if let picker {
-                picker.setVisible(false, forFirstResponder: canvas)
-                picker.removeObserver(canvas)
-                canvas.resignFirstResponder()
             }
         }
+
         private var pendingSave: Task<Void, Never>?
         private var dirty = false
 
@@ -412,13 +389,17 @@ struct PadPageInk: UIViewRepresentable {
         }
 
         private var saveTask: Task<Void, Never>?
+        /// Si è scritto qualcosa da quando la pagina è aperta.
+        private(set) var wrote = false
 
         func saveNow(closing: Bool = false) {
             pendingSave?.cancel()
+            canvas?.settle()
             // Un salvataggio più vecchio ancora in corso non deve sovrascrivere questo.
             if dirty { saveTask?.cancel() }
             guard dirty, let canvas else { return }
             dirty = false
+            wrote = true
             let saved = canvas.drawing.transformed(using: CGAffineTransform(translationX: -origin.x, y: -origin.y))
             #if DEBUG
             if let last = saved.strokes.last, let first = last.path.first, let end = last.path.last {

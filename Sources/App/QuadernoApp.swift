@@ -15,7 +15,7 @@ struct QuadernoApp: App {
 
     init() {
         // Un ripristino scelto in Impostazioni → Backup si applica qui, prima di aprire il database.
-        if SyncConfig.testFolder == nil { BackupManager.applyPendingRestore() }
+        let restoreProblem = SyncConfig.testFolder == nil ? BackupManager.applyPendingRestore() : nil
         let schema = Schema([Page.self, Block.self, StudyItem.self, Subject.self, TutorChat.self])
         // Controllo per lo sviluppo: `Quaderno --verifica-cloudkit` prova lo schema con CloudKit
         // su un database vuoto a parte (non tocca i dati) e scrive l'esito.
@@ -34,6 +34,7 @@ struct QuadernoApp: App {
             fatalError("Impossibile aprire il database: \(error)")
         }
         MenuImages.install()
+        TypingSaver.shared.start(container.mainContext)
         let workspace = Workspace(context: container.mainContext)
         Seed.populateIfNeeded(workspace)
 #if DEBUG
@@ -46,6 +47,15 @@ struct QuadernoApp: App {
             UserDefaults.standard.set(UserDefaults.standard.bool(forKey: "tutorEnabled"), forKey: "studentMode")
         }
         _workspace = State(initialValue: workspace)
+        if let restoreProblem {
+            Task { @MainActor in
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Ripristino non riuscito"
+                alert.informativeText = restoreProblem
+                alert.runModal()
+            }
+        }
     }
 
     /// Tema dell'app su NSApp: con "Automatico" torna davvero a seguire il sistema
@@ -80,6 +90,9 @@ struct QuadernoApp: App {
                         try? await Task.sleep(for: .seconds(3600))
                     }
                 }
+                // Condividi e widget: si raccoglie tornando in ArqPad, si aggiorna lasciandolo. Non mentre si scrive.
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in workspace.collectShared() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in ShareInbox.publish(workspace.context) }
                 // …e alla chiusura, se l'ultimo ha più di 6 ore.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     BackupManager.shared.runAutomaticIfNeeded(workspace, minimumInterval: 6 * 3600)

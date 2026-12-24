@@ -24,6 +24,8 @@ async function renderTeX(tex, display, size, color) {
     error = String(e.message || e);
     try { katex.render(tex, out, { displayMode: display, throwOnError: false, strict: false }); } catch (_) { out.textContent = tex; }
   }
+  // Impaginare subito fa partire il caricamento dei caratteri: altrimenti la prima formula si misurava prima che arrivassero.
+  out.getBoundingClientRect();
   await document.fonts.ready;
   await new Promise(r => setTimeout(r, 20));
   const r = out.getBoundingClientRect();

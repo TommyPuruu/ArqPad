@@ -197,7 +197,8 @@ struct MaterialCreator: View {
                 set: { if $0 { options.chosen.insert(page.id) } else { options.chosen.remove(page.id) } }
             )) {
                 HStack(spacing: 6) {
-                    Circle().fill(page.topicStatus.color).frame(width: 7, height: 7)
+                    Image(systemName: page.topicStatus.symbol)
+                        .foregroundStyle(page.topicStatus == .notUnderstood ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                     Text(page.displayTitle).lineLimit(1)
                 }
             }

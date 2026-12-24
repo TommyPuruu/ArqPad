@@ -69,7 +69,7 @@ nonisolated enum SyncMessage: Codable, Sendable {
 }
 
 enum SyncError: LocalizedError {
-    case closed, timeout, unexpected, refused, notPaired
+    case closed, timeout, unexpected, refused, notPaired, notRead, notSaved
     case remote(String)
 
     var errorDescription: String? {
@@ -79,6 +79,8 @@ enum SyncError: LocalizedError {
         case .unexpected: "Risposta inattesa dall'altro dispositivo. Aggiorna ArqPad su tutti e due."
         case .refused: "Abbinamento annullato."
         case .notPaired: "Il dispositivo non è abbinato."
+        case .notRead: "Non riesco a leggere le pagine su questo dispositivo. Chiudi e riapri ArqPad, poi riprova."
+        case .notSaved: "Non riesco a salvare su questo dispositivo. Controlla che ci sia spazio libero, poi riprova."
         case .remote(let text): text
         }
     }
@@ -251,18 +253,18 @@ final class SyncChannel {
 
 /// Pagine da mandare una alla volta, preparate al momento (così si manda il contenuto più recente).
 enum SyncStream {
-    static func sendPages(_ ids: [UUID], lookup: (UUID) -> Page?, over channel: SyncChannel,
+    static func sendPages(_ ids: [UUID], lookup: (UUID) throws -> Page?, over channel: SyncChannel,
                           progress: (Int) -> Void) async throws {
         for (index, id) in ids.enumerated() {
-            guard let page = lookup(id) else { continue }
+            guard let page = try lookup(id) else { continue }
             try await channel.send(.page(SyncData.export(page)))
             progress(index + 1)
         }
     }
 
     /// Riceve pagine fino a `pagesDone`, scrivendole a gruppi. Restituisce id → genitore.
-    static func receivePages(over channel: SyncChannel, transform: (SyncPage) -> [SyncPage] = { [$0] },
-                             write: ([SyncPage]) -> Void, progress: (Int) -> Void) async throws -> [UUID: UUID?] {
+    static func receivePages(over channel: SyncChannel, transform: (SyncPage) throws -> [SyncPage] = { [$0] },
+                             write: ([SyncPage]) throws -> Void, progress: (Int) -> Void) async throws -> [UUID: UUID?] {
         var parents: [UUID: UUID?] = [:]
         var batch: [SyncPage] = []
         var batchBytes = 0
@@ -271,7 +273,7 @@ enum SyncStream {
             let message = try await channel.receive()
             switch message {
             case .page(let page):
-                for item in transform(page) {
+                for item in try transform(page) {
                     parents[item.id] = item.parentID
                     batch.append(item)
                     batchBytes += item.blocks.reduce(0) { $0 + ($1.fileData?.count ?? 0) } + (item.coverData?.count ?? 0)
@@ -279,12 +281,12 @@ enum SyncStream {
                 count += 1
                 progress(count)
                 if batch.count >= SyncConfig.batchSize || batchBytes > 64_000_000 {
-                    write(batch)
+                    try write(batch)
                     batch = []
                     batchBytes = 0
                 }
             case .pagesDone:
-                write(batch)
+                try write(batch)
                 return parents
             default:
                 throw SyncError.unexpected

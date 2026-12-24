@@ -50,6 +50,14 @@ struct RecordingBlockView: View {
 
     // Titolo, data e durata, lingua, opzioni
     private var header: some View {
+        // Se lo spazio manca, della lingua resta solo il simbolo: il titolo si legge sempre.
+        ViewThatFits(in: .horizontal) {
+            headerRow(showsLanguage: true)
+            headerRow(showsLanguage: false)
+        }
+    }
+
+    private func headerRow(showsLanguage: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 TextField("Registrazione", text: $block.text)
@@ -58,9 +66,11 @@ struct RecordingBlockView: View {
                 Text(subtitle)
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
             }
+            .frame(minWidth: 100, idealWidth: 190, maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 8)
-            if block.fileData != nil, block.transcriptEnabled { languageMenu }
+            if block.fileData != nil, block.transcriptEnabled { languageMenu(showsName: showsLanguage) }
             optionsMenu
         }
     }
@@ -155,6 +165,11 @@ struct RecordingBlockView: View {
                     .buttonStyle(.plain)
                     if showTranscript {
                         Text(transcriptAttributed)
+                            .environment(\.openURL, OpenURLAction { url in
+                                guard url.scheme == "arqpad-audio", let time = Double(url.absoluteString.dropFirst(13)), let data = block.fileData else { return .systemAction }
+                                session.play(data, from: time)
+                                return .handled
+                            })
                             .font(.system(size: 15))
                             .lineSpacing(4)
                             .textSelection(.enabled)
@@ -195,6 +210,8 @@ struct RecordingBlockView: View {
             } else {
                 piece.foregroundColor = Theme.tertiaryText
             }
+            // Toccando una parola si riascolta da lì.
+            piece.link = URL(string: "arqpad-audio:\(w.start)")
             if i > 0 { result += AttributedString(" ") }
             result += piece
         }
@@ -207,7 +224,7 @@ struct RecordingBlockView: View {
         return Transcriber.displayName(id) + (block.language.isEmpty ? " · automatica" : "")
     }
 
-    private var languageMenu: some View {
+    private func languageMenu(showsName: Bool) -> some View {
         Menu {
             Toggle("Riconosci automaticamente", isOn: Binding(get: { block.language.isEmpty }, set: { _ in
                 block.language = ""
@@ -223,11 +240,12 @@ struct RecordingBlockView: View {
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: "globe").font(.system(size: 11))
-                Text(languageLabel).font(.system(size: 12))
+                if showsName { Text(languageLabel).font(.system(size: 12)) }
             }
             .foregroundStyle(Theme.secondaryText)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("Lingua: \(languageLabel)")
         .help("Lingua della trascrizione: se è sbagliata, scegline un'altra e la trascrizione viene rifatta")
     }
 
@@ -253,6 +271,7 @@ struct RecordingBlockView: View {
                     session.reset()
                     block.fileData = nil
                     block.transcript = []
+                    block.timeline = nil
                 }
             }
         } label: {
@@ -267,6 +286,7 @@ struct RecordingBlockView: View {
     private func finishRecording() {
         guard let url = session.stopRecording(), let data = try? Data(contentsOf: url) else { return }
         block.fileData = data
+        block.timeline = session.timeline
         if block.text.isEmpty { block.text = "Registrazione del \(Date().formatted(date: .abbreviated, time: .shortened))" }
         block.fileName = nil
         block.transcript = []

@@ -25,6 +25,11 @@ struct PadBoardView: View {
     @State private var picking = false
     @State private var photo: PhotosPickerItem?
     @State private var confirmTrash = false
+    /// "Solo tela": niente barre né pulsanti. Si ricorda se la barra laterale era già chiusa.
+    @State private var boardOnly = false
+    @State private var sidebarWasHidden = false
+    @State private var wide = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     init(page: Page, store: PadStore) {
         self.page = page
@@ -33,20 +38,29 @@ struct PadBoardView: View {
 
     var body: some View {
         PadBoardCanvas(page: page, model: model, store: store, control: control, active: store.inkMode && !page.isLocked,
-                       paper: page.boardPaper, locked: page.isLocked, toolsVersion: PadPenSettings.shared.version)
+                       paper: page.boardPaper, locked: page.isLocked)
             .ignoresSafeArea()
-            .overlay(alignment: .bottom) {
-                HStack(spacing: 12) {
-                    if !model.selection.isEmpty, model.editing == nil, !page.isLocked { BoardSelectionBar(model: model) }
-                    zoomMenu
-                }
-                .padding(.bottom, 12)
-                .animation(.snappy, value: model.selection.isEmpty)
+            .overlay {
+                // Una barra sola: aggiungere, modificare l'elemento scelto, scrivere a mano.
+                BoardBar(mode: mode, symbol: barSymbol, boardOnly: boardOnly, setBoardOnly: showOnlyBoard, showsPanel: showsPanel) {
+                    switch mode {
+                    case .selection: BoardSelectionTools(model: model)
+                    case .pen: PadPenTools()
+                    case .add, .locked: BoardInsertTools { model.add($0, at: control.center, edit: $0 == .text) } addImage: { picking = true }
+                    }
+                } panel: {
+                    if mode == .pen { PadPenPanel() } else { BoardStylePanel(model: model) }
+                } side: { penButton } lead: { if !compact { lead } } trail: { if !compact { trail } }
+                .tint(.primary)
             }
             .navigationTitle($page.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarRole(.editor)
             .toolbar { toolbar }
+            .toolbarVisibility(boardOnly || !compact ? .hidden : .automatic, for: .navigationBar)
+            .onGeometryChange(for: Bool.self) { $0.size.width >= 1000 } action: { wide = $0 }
+            .persistentSystemOverlays(boardOnly ? .hidden : .automatic)
+            .fullScreenCover(item: $model.graphEdit) { BoardGraphScreen(model: model, edit: $0) }
             .photosPicker(isPresented: $picking, selection: $photo, matching: .images)
             .onChange(of: photo) { _, item in
                 guard let item else { return }
@@ -61,6 +75,7 @@ struct PadBoardView: View {
             .onDisappear {
                 model.endEditing()
                 store.inkMode = false
+                store.boardOnly = false
                 store.save()
             }
             .confirmationDialog("Spostare \"\(page.displayTitle)\" nel Cestino?", isPresented: $confirmTrash, titleVisibility: .visible) {
@@ -70,120 +85,133 @@ struct PadBoardView: View {
             }
             #if DEBUG
             // Prova: "-tela-prova" mette qualche elemento sulla tela vuota.
-            .onAppear { if ProcessInfo.processInfo.arguments.contains("-tela-prova"), model.items.isEmpty { seed() } }
+            .onAppear {
+                let args = ProcessInfo.processInfo.arguments
+                guard args.contains("-tela-prova"), !args.contains("-formula-mano"), model.items.isEmpty else { return }
+                if let i = args.firstIndex(of: "-forme"), i + 1 < args.count { model.demoShapes(args[i + 1]) } else { model.seedDemo() }
+            }
             #endif
     }
 
-    #if DEBUG
-    private func seed() {
-        func put(_ shape: BoardShape, _ text: String, _ x: Double, _ y: Double, color: String) -> UUID? {
-            model.add(shape, at: CGPoint(x: x, y: y))
-            guard let id = model.selection.first else { return nil }
-            model.setColor(color)
-            model.beginEditing(id)
-            model.draft = text
-            model.endEditing()
-            return id
+    private func showOnlyBoard(_ on: Bool) {
+        if on { sidebarWasHidden = store.sidebarHidden }
+        withAnimation(.snappy) {
+            boardOnly = on
+            store.boardOnly = on
+            store.sidebarHidden = on || sidebarWasHidden
         }
-        func join(_ a: UUID?, _ b: UUID?) {
-            model.selection = Set([a, b].compactMap { $0 })
-            model.connect()
-        }
-        let fall = put(.note, "476 d.C.\nFine dell'Impero romano d'Occidente", -220, -260, color: "yellow")
-        let crisis = put(.rounded, "Crisi economica", 160, -380, color: "blue")
-        let people = put(.rounded, "Popoli germanici", 160, -220, color: "green")
-        let split = put(.rounded, "Divisione dell'impero", 160, -60, color: "purple")
-        let odoacer = put(.ellipse, "Odoacre depone Romolo Augustolo", -220, 60, color: "orange")
-        for cause in [crisis, people, split] { join(fall, cause) }
-        join(fall, odoacer)
-        model.selection = []
-    }
-    #endif
-
-    private var zoomMenu: some View {
-        Menu {
-            Button { control.coordinator?.fit() } label: { Label("Mostra tutto", systemImage: "arrow.up.left.and.down.right.magnifyingglass") }
-            ForEach([0.25, 0.5, 1.0, 2.0], id: \.self) { z in
-                Button("\(Int(z * 100))%") { control.coordinator?.setZoom(z) }
-            }
-        } label: {
-            Text("\(Int((control.zoom * 100).rounded()))%").font(.subheadline.weight(.semibold)).monospacedDigit()
-                .frame(minWidth: 44, minHeight: 32)
-        }
-        .buttonStyle(.glass)
-        .accessibilityLabel("Zoom")
     }
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button { withAnimation(.snappy) { store.sidebarHidden.toggle() } } label: {
-                Label(store.sidebarHidden ? "Esci da schermo intero" : "Schermo intero",
-                      systemImage: store.sidebarHidden ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-            }
+    private var hasSelection: Bool { !model.selection.isEmpty && model.editing == nil }
+
+    private var mode: BoardBarMode { page.isLocked ? .locked : hasSelection ? .selection : store.inkMode ? .pen : .add }
+
+    private var barSymbol: String {
+        switch mode {
+        case .add: "plus"
+        case .selection: "slider.horizontal.3"
+        case .pen: PadPen.shared.current?.symbol ?? "pencil.tip"
+        case .locked: "lock"
         }
-        if !page.isLocked {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button { control.coordinator?.undo() } label: { Label("Annulla", systemImage: "arrow.uturn.backward") }
+    }
+
+    private var showsPanel: Bool { mode == .pen ? PadPen.shared.showsPanel : mode == .selection && model.showsStyle && model.canStyle }
+
+    /// Un tocco comincia o finisce di scrivere con Apple Pencil, senza spostarsi; tenendo premuto, gli strumenti.
+    private var penButton: some View {
+        PadPenToggle(isOn: store.inkMode, title: store.inkMode ? "Smetti di scrivere a mano" : "Scrivi a mano sulla tela") {
+            if !store.inkMode {
+                model.endEditing()
+                model.selection = []
+            }
+            withAnimation(.snappy) { store.inkMode.toggle() }
+        }
+    }
+
+    // MARK: Riga in alto
+
+    /// Finestra strettissima (due app affiancate): resta la barra di sistema, che ha la freccia per tornare all'elenco.
+    private var compact: Bool { sizeClass == .compact }
+
+    private var fullScreenTitle: String { store.sidebarHidden ? "Esci da schermo intero" : "Schermo intero" }
+    private var fullScreenSymbol: String { store.sidebarHidden ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right" }
+
+    /// Schermo intero, il titolo se c'è posto, annulla e ripeti.
+    private var lead: some View {
+        HStack(spacing: 0) {
+            BarSmallButton(title: fullScreenTitle, symbol: fullScreenSymbol) { withAnimation(.snappy) { store.sidebarHidden.toggle() } }
+            if wide {
+                Button { store.renameFor = page.id } label: {
+                    Text(page.displayTitle).font(Look.row).lineLimit(1)
+                        .frame(maxWidth: 170).padding(.horizontal, 6).frame(height: WriteBarSize.hit).contentShape(.rect)
+                }
+                .buttonStyle(.plain).accessibilityHint("Rinomina la tela")
+            }
+            if !page.isLocked {
+                BarSmallButton(title: "Annulla", symbol: "arrow.uturn.backward") { control.coordinator?.undo() }
                     .keyboardShortcut("z", modifiers: .command)
-                Button { control.coordinator?.redo() } label: { Label("Ripristina", systemImage: "arrow.uturn.forward") }
+                BarSmallButton(title: "Ripristina", symbol: "arrow.uturn.forward") { control.coordinator?.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-            ToolbarItemGroup(placement: .primaryAction) {
-                Menu {
-                    Picker("Sfondo", selection: Binding(get: { page.boardPaper.kind }, set: { setPaper($0, page.boardPaper.spacing) })) {
-                        Label("Niente", systemImage: "rectangle").tag(PaperStyle.Kind?.none)
-                        ForEach(PaperStyle.Kind.allCases) { Label($0.title, systemImage: $0.symbol).tag(Optional($0)) }
-                    }
-                    .pickerStyle(.inline)
-                    if let kind = page.boardPaper.kind {
-                        Picker("Dimensione", selection: Binding(get: { page.boardPaper.spacing }, set: { setPaper(kind, $0) })) {
-                            ForEach(PaperStyle.sizes, id: \.self) { Text(PaperStyle.sizeTitle($0)).tag($0) }
-                        }
-                        .pickerStyle(.menu)
-                    }
-                } label: { Label("Sfondo", systemImage: (page.boardPaper.kind ?? .dots).symbol) }
-                Menu {
-                    Button { store.showPenSettings = true } label: { Label("Personalizza strumenti penna…", systemImage: "paintpalette") }
-                } label: {
-                    Label(store.inkMode ? "Smetti di scrivere a mano" : "Scrivi a mano sulla tela",
-                          systemImage: store.inkMode ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle")
-                } primaryAction: {
-                    model.endEditing()
-                    withAnimation(.snappy) { store.inkMode.toggle() }
-                }
-                Menu {
-                    BoardInsertItems { model.add($0, at: control.center, edit: $0 == .text) } addImage: { picking = true }
-                } label: { Label("Inserisci", systemImage: "plus.circle") }
-            }
         }
-        ToolbarItem(placement: .primaryAction) {
-            Menu {
-                Button { control.coordinator?.saveNow(closing: true); PadPDFExport.share(model.pdf(), name: page.displayTitle) } label: {
-                    Label("Esporta in PDF", systemImage: "doc.richtext")
-                }
-                Button {
-                    page.isFavorite.toggle()
-                    store.save()
-                } label: {
-                    Label(page.isFavorite ? "Togli dai Preferiti" : "Aggiungi ai Preferiti", systemImage: page.isFavorite ? "star.slash" : "star")
-                }
-                Button {
-                    page.isLocked.toggle()
-                    store.save()
-                } label: { Label(page.isLocked ? "Sblocca la tela" : "Blocca la tela", systemImage: page.isLocked ? "lock.open" : "lock") }
-                Button { store.renameFor = page.id } label: { Label("Rinomina", systemImage: "pencil") }
-                Section { PadPageActions(page: page) }
-                Button(role: .destructive) { confirmTrash = true } label: { Label("Sposta nel Cestino", systemImage: "trash") }
-            } label: { Label("Altro", systemImage: "ellipsis") }
-        }
+        .padding(.horizontal, 2)
+        .glassEffect(.regular, in: .capsule)
+        // Con le app in finestra i tre pallini stanno in quest'angolo.
+        .containerCornerOffset(.leading, sizeToFit: true)
     }
 
-    private func setPaper(_ kind: PaperStyle.Kind?, _ spacing: CGFloat) {
-        page.boardPaper = PaperStyle(kind: kind, spacing: spacing > 0 ? spacing : kind?.defaultSpacing ?? 0)
-        store.touch(page)
-        store.saveSoon()
+    private var trail: some View {
+        Menu { moreItems } label: { WriteBarIcon(symbol: "ellipsis") }
+            .menuOrder(.fixed)
+            .accessibilityLabel("Altro")
+            .glassEffect(.regular.interactive(), in: .circle)
+    }
+
+    @ViewBuilder
+    private var moreItems: some View {
+        Section(page.displayTitle) {
+            Button { store.renameFor = page.id } label: { Label("Rinomina", systemImage: "pencil") }
+        }
+        BoardViewItems(zoom: control.zoom, fit: { control.coordinator?.fit() }, setZoom: { control.coordinator?.setZoom($0) },
+                       hideAll: { showOnlyBoard(true) }, paper: page.isLocked ? nil : Binding(get: { page.boardPaper }, set: { page.boardPaper = $0; store.touch(page); store.saveSoon() }))
+        Section {
+            Button { control.coordinator?.saveNow(closing: true); Task { PadPDFExport.share(await model.pdf(), name: page.displayTitle) } } label: {
+                Label("Esporta in PDF", systemImage: "doc.richtext")
+            }
+            Button {
+                page.isFavorite.toggle()
+                store.save()
+            } label: {
+                Label(page.isFavorite ? "Togli dai Preferiti" : "Aggiungi ai Preferiti", systemImage: page.isFavorite ? "star.slash" : "star")
+            }
+            Button {
+                page.isLocked.toggle()
+                store.save()
+            } label: { Label(page.isLocked ? "Sblocca la tela" : "Blocca la tela", systemImage: page.isLocked ? "lock.open" : "lock") }
+        }
+        Section { PadPageActions(page: page) }
+        Button(role: .destructive) { confirmTrash = true } label: { Label("Sposta nel Cestino", systemImage: "trash") }
+    }
+
+    /// Solo nella finestra strettissima.
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        if compact {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { withAnimation(.snappy) { store.sidebarHidden.toggle() } } label: { Label(fullScreenTitle, systemImage: fullScreenSymbol) }
+            }
+            if !page.isLocked {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { control.coordinator?.undo() } label: { Label("Annulla", systemImage: "arrow.uturn.backward") }
+                        .keyboardShortcut("z", modifiers: .command)
+                    Button { control.coordinator?.redo() } label: { Label("Ripristina", systemImage: "arrow.uturn.forward") }
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu { moreItems } label: { Label("Altro", systemImage: "ellipsis") }
+            }
+        }
     }
 }
 
@@ -197,7 +225,6 @@ struct PadBoardCanvas: UIViewRepresentable {
     let active: Bool
     let paper: PaperStyle
     let locked: Bool
-    var toolsVersion = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(page: page, model: model, store: store, control: control) }
 
@@ -219,8 +246,7 @@ struct PadBoardCanvas: UIViewRepresentable {
             #endif
             coordinator.active = active
             coordinator.gestures.isEnabled = active
-            coordinator.refreshPicker(toolsVersion)
-            coordinator.showPicker(active)
+            coordinator.showPen(active)
             coordinator.sync()
         }
     }
@@ -295,7 +321,7 @@ struct PadBoardCanvas: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, PKCanvasViewDelegate, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
         let page: Page
         let model: BoardModel
         let store: PadStore
@@ -341,17 +367,20 @@ struct PadBoardCanvas: UIViewRepresentable {
             if let undo = canvas.undoManager { model.undoManager = undo }
             canvas.whenIdle = { [weak self] work in self?.whenIdle("evidenziatore", work) }
             canvas.onStrokeCancelled = { [weak self] in self?.strokeEnded() }
+            canvas.onEquals = { [weak self] in self?.offer($0) }
             canvas.onPencilTouch = { [weak self] in
                 guard let self, !self.page.isLocked, !self.store.inkMode else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     self.whenIdle("penna") {
-                        guard !self.store.inkMode else { return }
+                        // La penna ha toccato un "=": vuole il grafico, non scrivere.
+                        guard !self.store.inkMode, self.canvas?.justFoundEquals != true else { return }
                         self.model.endEditing()
                         withAnimation(.snappy) { self.store.inkMode = true }
                     }
                 }
             }
             view.onLayout = { [weak self] in self?.sync() }
+            view.addInteraction(menu)
             gestures.install(on: view, canvas: canvas)
 
             let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue), NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
@@ -363,7 +392,10 @@ struct PadBoardCanvas: UIViewRepresentable {
             let double = UITapGestureRecognizer(target: self, action: #selector(doubleTapItem(_:)))
             double.numberOfTapsRequired = 2
             pinch.addTarget(self, action: #selector(pinchBoard(_:)))
-            for g in [itemPan, tap, double, pinch] as [UIGestureRecognizer] {
+            press.addTarget(self, action: #selector(pressItem(_:)))
+            press.minimumPressDuration = 0.3
+            press.allowableMovement = 8
+            for g in [itemPan, tap, double, pinch, press] as [UIGestureRecognizer] {
                 g.allowedTouchTypes = fingers
                 g.delegate = self
                 view.addGestureRecognizer(g)
@@ -389,7 +421,7 @@ struct PadBoardCanvas: UIViewRepresentable {
             waiting = []
             observers.forEach { NotificationCenter.default.removeObserver($0) }
             gestures.remove()
-            showPicker(false)
+            showPen(false)
             savePlace()
             saveNow(closing: true)
         }
@@ -445,9 +477,12 @@ struct PadBoardCanvas: UIViewRepresentable {
             var box = model.contentBounds
             if !canvas.drawing.strokes.isEmpty { box = box.union(canvas.drawing.bounds.offsetBy(dx: -Board.half, dy: -Board.half)) }
             guard !box.isNull else { show(center: .zero, zoom: 1); return }
-            let safe = canvas.bounds.inset(by: container?.safeAreaInsets ?? .zero).insetBy(dx: 40, dy: 60)
-            let zoom = min(1, safe.width / max(box.width, 1), safe.height / max(box.height, 1))
-            show(center: CGPoint(x: box.midX, y: box.midY), zoom: zoom)
+            // La barra copre un lato: il contenuto va al centro di quello che resta.
+            let bar = BarEdge.covered
+            let safe = canvas.bounds.inset(by: container?.safeAreaInsets ?? .zero)
+                .inset(by: UIEdgeInsets(top: bar.top, left: bar.left, bottom: bar.bottom, right: bar.right)).insetBy(dx: 30, dy: 30)
+            let zoom = min(max(min(1, safe.width / max(box.width, 1), safe.height / max(box.height, 1)), Board.zoom.lowerBound), Board.zoom.upperBound)
+            show(center: CGPoint(x: box.midX - (safe.midX - canvas.bounds.midX) / zoom, y: box.midY - (safe.midY - canvas.bounds.midY) / zoom), zoom: zoom)
         }
 
         /// Sposta elementi e sfondo sotto la tela, nello stesso fotogramma dello scorrimento.
@@ -502,6 +537,11 @@ struct PadBoardCanvas: UIViewRepresentable {
             switch g.state {
             case .began:
                 // Un dito era su un elemento: con il secondo si ingrandisce, l'elemento torna dov'era.
+                if press.state == .began || press.state == .changed {
+                    model.cancelDrag()
+                    press.isEnabled = false
+                    press.isEnabled = true
+                }
                 if itemPan.state == .began || itemPan.state == .changed {
                     model.cancelDrag()
                     itemPan.isEnabled = false
@@ -550,9 +590,91 @@ struct PadBoardCanvas: UIViewRepresentable {
         private var reach: CGFloat { 22 / max(canvas?.zoomScale ?? 1, 0.01) }
 
         @objc private func tapItem(_ g: UITapGestureRecognizer) {
+            // Un tocco veloce toglie soltanto la scelta: per scegliere un elemento serve tenerlo premuto un attimo.
             // Il secondo tocco di un doppio tocco è anche un tocco singolo: non deve chiudere il testo appena aperto.
             guard !drawing, !page.isLocked, CACurrentMediaTime() - lastDouble > 0.35 else { return }
-            model.tap(point(g), tolerance: reach)
+            // Con il puntatore (mouse o trackpad) non ci sono tocchi per sbaglio: il clic sceglie subito, come sul Mac.
+            let p = point(g), free = model.selection.isEmpty && model.editing == nil && model.hit(p, tolerance: reach) == nil
+            if pointer { model.tap(p, tolerance: reach) } else { model.quickTap(p, tolerance: reach) }
+            // Un tocco su un "=" scritto a mano legge la formula e propone il grafico.
+            if free, let canvas, let found = InkEquals.find(in: canvas.drawing, at: CGPoint(x: p.x + Board.half, y: p.y + Board.half), reach: reach * 0.8, scale: canvas.zoomScale) { offer(found) }
+        }
+
+        private func offer(_ found: InkEquals.Found) {
+            guard let canvas, !page.isLocked else { return }
+            GraphOfferPopover.present(found, in: canvas, at: { $0.applying(CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)) },
+                                      actions: model.offer(near: found.box.offsetBy(dx: -Board.half, dy: -Board.half)))
+        }
+
+        /// Quanto si tiene premuto prima di scegliere un elemento; poi, senza alzare il dito, lo si sposta.
+        private let press = UILongPressGestureRecognizer()
+        private var pointer = false
+
+        @objc private func pressItem(_ g: UILongPressGestureRecognizer) {
+            switch g.state {
+            case .began:
+                guard !drawing, !page.isLocked, itemPan.state != .began, itemPan.state != .changed, let canvas else { return }
+                let p = point(g)
+                guard model.press(p, tolerance: reach) else { waitForMenu(g, at: p); return }
+                // Da qui il dito sposta l'elemento, non la tela.
+                canvas.panGestureRecognizer.isEnabled = false
+                canvas.panGestureRecognizer.isEnabled = true
+                UISelectionFeedbackGenerator().selectionChanged()
+            case .changed:
+                model.updateDrag(point(g), snap: 7 / max(canvas?.zoomScale ?? 1, 0.01))
+            default: model.endDrag()
+            }
+        }
+
+        /// Tenendo premuto sul vuoto, un attimo in più che su un elemento: il menu per incollare e aggiungere.
+        private lazy var menu = UIEditMenuInteraction(delegate: self)
+        private var menuPoint: CGPoint = .zero
+
+        private func waitForMenu(_ g: UILongPressGestureRecognizer, at p: CGPoint) {
+            // Sopra la scrittura a mano la pressione lunga è di PencilKit, che la seleziona.
+            guard let canvas, let container, model.editing == nil else { return }
+            let ink = CGRect(x: p.x + Board.half, y: p.y + Board.half, width: 0, height: 0).insetBy(dx: -reach / 2, dy: -reach / 2)
+            guard !canvas.drawing.strokes.contains(where: { $0.renderBounds.intersects(ink) }) else { return }
+            let place = g.location(in: container)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self, let container = self.container, g.state == .began || g.state == .changed else { return }
+                let now = g.location(in: container)
+                guard hypot(now.x - place.x, now.y - place.y) < 12, canvas.panGestureRecognizer.state != .changed else { return }
+                self.menuPoint = p
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self.menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: "sfondo-tela", sourcePoint: place))
+            }
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            let board = UIPasteboard.general
+            var items: [UIMenuElement] = []
+            if board.hasImages || board.hasStrings || board.contains(pasteboardTypes: [PKAppleDrawingTypeIdentifier as String]) {
+                items.append(UIAction(title: "Incolla", image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in self?.paste() })
+            }
+            for (shape, edit) in [(BoardShape.text, true), (.note, true)] {
+                items.append(UIAction(title: shape.title, image: UIImage(systemName: shape.symbol)) { [weak self] _ in
+                    guard let self else { return }
+                    self.model.add(shape, at: self.menuPoint, edit: edit)
+                })
+            }
+            if !model.items.isEmpty {
+                items.append(UIAction(title: "Seleziona tutto", image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in self?.model.selectAll() })
+            }
+            return UIMenu(children: items)
+        }
+
+        private func paste() {
+            let board = UIPasteboard.general, p = menuPoint
+            if board.contains(pasteboardTypes: [PKAppleDrawingTypeIdentifier as String]) { canvas?.paste(nil); return }
+            if let image = board.image, let data = image.pngData() {
+                Task {
+                    guard let ready = await Board.prepareImage(data) else { return }
+                    model.addImage(ready.data, size: ready.size, name: "Immagine.\(ready.ext)", at: p)
+                }
+            } else if let text = board.string, !text.isEmpty {
+                model.addText(String(text.prefix(20_000)), at: p)
+            }
         }
 
         @objc private func doubleTapItem(_ g: UITapGestureRecognizer) {
@@ -583,7 +705,7 @@ struct PadBoardCanvas: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            if g === itemPan { dragStart = boardPoint(touch) }
+            if g === itemPan { dragStart = boardPoint(touch); pointer = touch.type == .indirectPointer }
             #if targetEnvironment(simulator)
             return !active || (g === pinch && !drawing)
             #else
@@ -599,7 +721,9 @@ struct PadBoardCanvas: UIViewRepresentable {
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
             if g === pinch { return !drawing }
-            return g !== itemPan || (!drawing && model.canDrag(dragStart, tolerance: reach))
+            // La pressione lunga sta già spostando l'elemento.
+            if g === itemPan, press.state == .began || press.state == .changed { return false }
+            return g !== itemPan || (!drawing && model.canDrag(dragStart, tolerance: reach, onlySelected: !pointer))
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { g !== itemPan || other === pinch }
@@ -624,6 +748,7 @@ struct PadBoardCanvas: UIViewRepresentable {
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
             drawing = true
             gestures.isPaused = true
+            PadPen.shared.closePanel()
             if !model.selection.isEmpty { model.selection = [] }
             canvasView.panGestureRecognizer.isEnabled = false
         }
@@ -658,6 +783,7 @@ struct PadBoardCanvas: UIViewRepresentable {
 
         func saveNow(closing: Bool = false) {
             pendingSave?.cancel()
+            canvas?.settle()
             guard dirty, let canvas else { return }
             saveTask?.cancel()
             dirty = false
@@ -678,42 +804,25 @@ struct PadBoardCanvas: UIViewRepresentable {
             }
         }
 
-        // MARK: Tavolozza
+        // MARK: Penna
 
-        private var picker: PKToolPicker?
-        private var pickerVisible = false
-        private var pickerVersion = 0
+        private var penVisible = false
 
-        func refreshPicker(_ version: Int) {
-            guard version != pickerVersion else { return }
-            pickerVersion = version
-            guard let old = picker, let canvas else { return }
-            let visible = pickerVisible
-            showPicker(false)
-            old.removeObserver(canvas)
-            picker = nil
-            if visible { showPicker(true) }
-        }
-
-        func showPicker(_ visible: Bool) {
-            guard let canvas, visible != pickerVisible else { return }
-            pickerVisible = visible
-            if visible {
-                let picker = picker ?? PadToolPicker.make()
-                self.picker = picker
-                picker.addObserver(canvas)
-                picker.setVisible(true, forFirstResponder: canvas)
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("-prima-penna"), let first = picker.toolItems.first(where: { $0 is PKToolPickerInkingItem }) {
-                    picker.selectedToolItemIdentifier = first.identifier
+        func showPen(_ visible: Bool) {
+            guard visible != penVisible else { return }
+            penVisible = visible
+            // Fuori dall'aggiornamento di SwiftUI: prendere la tastiera nel mezzo gli fa perdere il cambio della barra.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let canvas = self.canvas, self.penVisible == visible else { return }
+                canvas.penActive = visible
+                if visible {
+                    #if DEBUG
+                    PadPen.shared.debugStart()
+                    #endif
+                    canvas.becomeFirstResponder()
+                } else {
+                    canvas.resignFirstResponder()
                 }
-                #endif
-                canvas.toolPicker = picker
-                canvas.becomeFirstResponder()
-            } else if let picker {
-                picker.setVisible(false, forFirstResponder: canvas)
-                picker.removeObserver(canvas)
-                canvas.resignFirstResponder()
             }
         }
     }

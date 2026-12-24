@@ -263,11 +263,25 @@ struct PadPinchProbe: UIViewRepresentable {
     }
 }
 
+/// "Fine" dei fogli: la spunta scura sul giallo, che si legge in chiaro e in scuro.
+struct PadDoneButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label { Text("Fine") } icon: { Image(uiImage: PadToggleIcon.done) } }
+            .buttonStyle(.glassProminent).tint(Look.accent)
+    }
+}
+
 /// Icona "acceso" per la barra: il simbolo bianco su un quadratino pieno color oro, come un interruttore attivo.
 /// È un'immagine a colori originali, perché la barra degli strumenti ricolora i simboli normali.
 @MainActor
 enum PadToggleIcon {
     private static var cache: [String: UIImage] = [:]
+
+    /// La spunta di "Fine", scura.
+    static let done = UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))?
+        .withTintColor(UIColor(white: 0, alpha: 0.85), renderingMode: .alwaysOriginal) ?? UIImage()
 
     static func on(_ symbol: String, dark: Bool) -> UIImage {
         let key = symbol + (dark ? "-d" : "-l")

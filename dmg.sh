@@ -31,6 +31,11 @@ check() {
 }
 if [[ "$1" == --anonimo ]]; then
   strip -S -x "$APP/Contents/MacOS/ArqPad" 2>/dev/null
+  # Prima le estensioni (Condividi e widget), poi l'app che le contiene.
+  for EXT in "$APP"/Contents/PlugIns/*.appex; do
+    strip -S -x "$EXT"/Contents/MacOS/* 2>/dev/null
+    codesign --force --options runtime --timestamp=none --entitlements Support/Estensione.entitlements --sign - "$EXT" 2>/dev/null
+  done
   codesign --force --options runtime --timestamp=none --entitlements Support/Quaderno.entitlements --sign - "$APP" 2>/dev/null
   check "$APP" || { echo "DMG non creato." >&2; exit 1; }
 fi

@@ -84,8 +84,9 @@ struct SearchPalette: View {
         var titleHit = Set<UUID>()
         if !q.isEmpty {
             pages = pages.filter { page in
-                if page.displayTitle.localizedCaseInsensitiveContains(q) { titleHit.insert(page.id); return true }
-                return page.plainText.localizedCaseInsensitiveContains(q)
+                let hit = SearchHit.find(q, in: page)
+                if case .title = hit { titleHit.insert(page.id) }
+                return hit != nil
             }
         }
         let mode = SearchSort(rawValue: sort) ?? .edited
@@ -114,6 +115,7 @@ struct SearchPalette: View {
         let results = self.results
         palette(results)
             .onAppear {
+                InkText.shared.refresh(workspace.context.container)
                 // Quello che si è scritto nel campo Cerca o il tag scelto nella barra laterale.
                 if !workspace.searchSeed.isEmpty { query = workspace.searchSeed; workspace.searchSeed = "" }
                 if let tag = workspace.searchTagSeed { tagFilter = [tag]; workspace.searchTagSeed = nil }
@@ -189,7 +191,9 @@ struct SearchPalette: View {
                                 .padding(.horizontal, 12)
                                 .padding(.top, 6)
                                 .padding(.bottom, 4)
-                            if results.isEmpty {
+                            if InkText.shared.remaining > 0, !query.isEmpty {
+                                InkReadingNotice().padding(.horizontal, 12).padding(.vertical, 8)
+                            } else if results.isEmpty {
                                 Text("Nessun risultato")
                                     .font(.system(size: 14))
                                     .foregroundStyle(Theme.secondaryText)
@@ -369,6 +373,8 @@ struct SearchPalette: View {
 
     private func open(_ page: Page, newTab: Bool) {
         workspace.open(page, newTab: newTab)
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if !q.isEmpty { InkText.shared.reveal(q, in: page.id) }
         close()
     }
 
@@ -400,10 +406,12 @@ struct SearchResultRow: View {
                     }
                 }
                 if let snippet {
-                    Text(snippet)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.secondaryText)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        if isInk { Image(systemName: InkText.symbol).imageScale(.small) }
+                        Text(snippet).lineLimit(1)
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryText)
                 }
             }
             Spacer(minLength: 8)
@@ -422,12 +430,19 @@ struct SearchResultRow: View {
         .contentShape(Rectangle())
     }
 
+    /// La parola è solo nella scrittura a mano.
+    private var isInk: Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return !page.sortedBlocks.contains { $0.text.localizedCaseInsensitiveContains(q) }
+    }
+
     /// Frase in cui compare la parola cercata, con la parola in grassetto e le formule come "…".
     private var snippet: AttributedString? {
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty, !page.displayTitle.localizedCaseInsensitiveContains(q),
-              let block = page.sortedBlocks.first(where: { $0.text.localizedCaseInsensitiveContains(q) }) else { return nil }
-        var text = block.text.replacingOccurrences(of: "\u{FFFC}", with: "…")
+        guard !q.isEmpty, !page.displayTitle.localizedCaseInsensitiveContains(q) else { return nil }
+        let typed = page.sortedBlocks.first { $0.text.localizedCaseInsensitiveContains(q) }?.text
+        guard let source = typed ?? InkText.shared.line(in: page.id, matching: q).map({ "Scritto a mano: " + $0.text }) else { return nil }
+        var text = source.replacingOccurrences(of: "\u{FFFC}", with: "…")
             .replacingOccurrences(of: "\n", with: " ")
         if let range = text.range(of: q, options: .caseInsensitive), text.distance(from: text.startIndex, to: range.lowerBound) > 40 {
             let start = text.index(range.lowerBound, offsetBy: -30)
@@ -571,116 +586,6 @@ struct TrashView: View {
 
 // MARK: - Impostazioni
 
-/// Impostazioni nello stile di macOS: modulo raggruppato, come le impostazioni di Note.
-struct SettingsView: View {
-    @AppStorage("sidebarShowFavorites") private var sidebarShowFavorites = true
-    @AppStorage("sidebarShowTrash") private var sidebarShowTrash = true
-    @AppStorage("sidebarShowTags") private var sidebarShowTags = true
-    @AppStorage("sidebarSort") private var sidebarSort = "manual"
-    @AppStorage("sidebarLimit") private var sidebarLimit = 0
-    @AppStorage("appearance") private var appearance = "system"
-    @AppStorage("folderViewStyle") private var folderViewStyle = "list"
-    @AppStorage("showFolderList") private var showFolderList = true
-    @AppStorage("workspaceName") private var workspaceName = ""
-    @AppStorage("studentMode") private var studentMode = false
-    @AppStorage(ThemeColor.key) private var themeColor = ThemeColor.multicolor.rawValue
-
-    var body: some View {
-        Form {
-            Section("Aspetto") {
-                Picker("Tema", selection: $appearance) {
-                    Text("Automatico").tag("system")
-                    Text("Chiaro").tag("light")
-                    Text("Scuro").tag("dark")
-                }
-                .pickerStyle(.segmented)
-                LabeledContent("Colore") {
-                    HStack(alignment: .top, spacing: 8) {
-                        ForEach(ThemeColor.allCases) { color in
-                            ThemeColorSwatch(color: color, selected: themeColor == color.rawValue) { themeColor = color.rawValue }
-                        }
-                    }
-                }
-            }
-            Section {
-                Toggle("Modalità studente", isOn: $studentMode)
-            } header: {
-                Text("Studio")
-            } footer: {
-                Text("Mostra la Dashboard nella barra laterale, le materie con il loro avanzamento, lo stato degli argomenti nelle pagine e i materiali di studio (flashcard, quiz, esercizi…). I materiali li prepara il tutor qui sotto.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            if studentMode { NotesPipelineSettings() }
-            Section("Cartelle") {
-                Picker("Mostra le pagine come", selection: $folderViewStyle) {
-                    Label("Elenco", systemImage: "list.bullet").tag("list")
-                    Label("Galleria", systemImage: "square.grid.2x2").tag("gallery")
-                }
-                Toggle("Mostra l'elenco accanto alla pagina aperta", isOn: $showFolderList)
-            }
-            Section("Barra laterale") {
-                Toggle("Preferiti", isOn: $sidebarShowFavorites)
-                Toggle("Eliminati di recente", isOn: $sidebarShowTrash)
-                Toggle("Tag", isOn: $sidebarShowTags)
-                Picker("Ordina le pagine", selection: $sidebarSort) {
-                    Text("A mano (trascinando)").tag("manual")
-                    Text("Ultima modifica").tag("edited")
-                    Text("Nome").tag("title")
-                }
-                Picker("Mostra in Privato", selection: $sidebarLimit) {
-                    Text("Tutte le pagine").tag(0)
-                    Text("5 pagine").tag(5)
-                    Text("10 pagine").tag(10)
-                    Text("20 pagine").tag(20)
-                }
-            }
-            TutorSettingsSection()
-            SyncSettingsSection()
-            BackupSettingsSection()
-            Section("Spazio di lavoro") {
-                TextField("Nome", text: $workspaceName, prompt: Text("Quaderno di \(UserName.first ?? "te")"))
-            }
-        }
-        .formStyle(.grouped)
-        // Più alta che larga, come le impostazioni di sistema; si può ridimensionare.
-        .frame(minWidth: 440, idealWidth: 500, maxWidth: .infinity, minHeight: 520, idealHeight: 760, maxHeight: .infinity)
-        .background(ResizableWindow())
-    }
-}
-
-/// Pallino del colore come in Impostazioni di Sistema, con il nome sotto quello scelto.
-private struct ThemeColorSwatch: View {
-    let color: ThemeColor
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                ZStack {
-                    if color == .multicolor {
-                        Circle().fill(AngularGradient(colors: [.red, .orange, .yellow, .green, .blue, .purple, .pink, .red], center: .center))
-                    } else {
-                        Circle().fill(Color(color.nsColor))
-                    }
-                }
-                .frame(width: 20, height: 20)
-                .overlay(Circle().strokeBorder(.black.opacity(0.12)))
-                .padding(3)
-                .overlay(Circle().strokeBorder(selected ? Color(color.nsColor) : .clear, lineWidth: 2))
-                Text(color.name).font(.system(size: 10)).foregroundStyle(.secondary)
-                    .opacity(selected ? 1 : 0)
-                    .fixedSize()
-                    .frame(width: 26)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(color.name)
-        .accessibilityLabel(color.name)
-    }
-}
-
 /// Impostazioni → Backup: cartella, frequenza, backup manuale e ripristino.
 struct BackupSettingsSection: View {
     @Environment(Workspace.self) private var workspace
@@ -734,11 +639,8 @@ struct BackupSettingsSection: View {
             } else if let message {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
-        } header: {
-            Text("Backup")
         } footer: {
-            Text("Ogni backup contiene tutto il contenuto e le pagine in Markdown. Va bene anche un disco esterno.")
-                .font(.footnote).foregroundStyle(.secondary)
+            SettingsNote("Ogni backup contiene tutto il contenuto e le pagine in Markdown. Va bene anche un disco esterno.")
         }
         .confirmationDialog("Ripristinare il backup del \(restoreCandidate?.lastPathComponent.replacingOccurrences(of: "Quaderno ", with: "") ?? "")?",
                             isPresented: Binding(get: { restoreCandidate != nil }, set: { if !$0 { restoreCandidate = nil } })) {
@@ -776,7 +678,7 @@ struct BackupSettingsSection: View {
     }
 }
 
-/// Impostazioni → Tutor AI.
+/// Impostazioni → Studio: il tutor.
 struct TutorSettingsSection: View {
     @AppStorage("tutorEnabled") private var enabled = false
     @AppStorage("tutorClaudePath") private var customPath = ""
@@ -792,38 +694,15 @@ struct TutorSettingsSection: View {
                     Label("Non installato", systemImage: "xmark.circle").foregroundStyle(.secondary)
                 }
             }
-            TextField("Percorso di Claude Code (facoltativo)", text: $customPath, prompt: Text("automatico"))
+            TextField("Percorso (facoltativo)", text: $customPath, prompt: Text("automatico"))
                 .onSubmit { found = TutorController.claudePath() }
         } header: {
             Text("Tutor AI")
         } footer: {
-            Text("Il tutor usa il tuo abbonamento Claude tramite Claude Code: installalo e fai l'accesso una volta dal Terminale con il comando claude. Legge solo gli appunti dello spazio aperto e non ha accesso agli altri file del Mac.")
-                .font(.footnote).foregroundStyle(.secondary)
+            SettingsNote("Il tutor usa il tuo abbonamento Claude tramite Claude Code: installalo e fai l'accesso una volta dal Terminale con il comando claude. Legge solo gli appunti dello spazio aperto e non ha accesso agli altri file del Mac.")
         }
         .onAppear { found = TutorController.claudePath() }
         .onChange(of: customPath) { _, _ in found = TutorController.claudePath() }
     }
-}
-
-/// Rende ridimensionabile la finestra che la contiene (la finestra Impostazioni di SwiftUI nasce fissa).
-struct ResizableWindow: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            window.styleMask.insert(.resizable)
-            window.minSize = NSSize(width: 440, height: 520)
-            if window.frame.height < 700 {
-                var frame = window.frame
-                let height: CGFloat = 760
-                frame.origin.y -= height - frame.height
-                frame.size = NSSize(width: 500, height: height)
-                window.setFrame(frame, display: true)
-            }
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 #endif

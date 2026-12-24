@@ -212,6 +212,12 @@ final class SyncServer {
         folder.appending(path: (study ? "ultima-studio-" : "ultima-") + "\(device.uuidString).plist")
     }
 
+    /// Dopo un ripristino il confronto riparte da zero: le pagine diverse si tengono tutte.
+    static func forgetLastSync() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: shared.folder, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent.hasPrefix("ultima-") { try? FileManager.default.removeItem(at: file) }
+    }
+
     private func loadBase(_ device: UUID, study: Bool = false) -> SyncManifest {
         guard let data = try? Data(contentsOf: baseURL(for: device, study: study)) else { return [:] }
         return (try? PropertyListDecoder().decode(SyncManifest.self, from: data)) ?? [:]
@@ -231,7 +237,7 @@ final class SyncServer {
         let dest = root.appending(path: stamp, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
         let store = (SyncConfig.testFolder?.appending(path: "Quaderno.store")) ?? BackupManager.storeURL
-        try BackupManager.sqliteCopy(from: store, to: dest.appending(path: "Quaderno.store"))
+        try StoreFiles.copy(store, to: dest)
         let old = ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [])
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
         for url in old.dropFirst(5) { try? FileManager.default.removeItem(at: url) }
@@ -253,21 +259,25 @@ final class SyncServer {
                 try? await channel.send(.failure("Versioni di ArqPad diverse sul Mac e sull'iPad: aggiorna tutte e due."))
                 return
             }
-            guard let deviceIndex = devices.firstIndex(where: { $0.id == padID }) else {
+            guard devices.contains(where: { $0.id == padID }) else {
                 try? await channel.send(.failure("Questo iPad non è più abbinato al Mac. Abbinalo di nuovo."))
                 return
             }
             status = "Sincronizzazione con \(padName)…"
-            workspace.save()
-            let macManifest = SyncData.manifest(context)
-            var plan = SyncPlan.make(mac: macManifest, pad: padManifest, base: loadBase(padID))
+            try SyncData.save(context)
+            let macManifest = try SyncData.manifest(context)
+            // Se una delle due parti non ha più nessuna delle pagine sincronizzate l'ultima volta, l'archivio è ripartito da zero
+            // (app reinstallata, database perso): non sono eliminazioni volute, quindi si unisce tutto senza togliere niente.
+            let base = loadBase(padID)
+            let startOver = [macManifest, padManifest].contains { side in !base.keys.contains { side[$0] != nil } }
+            var plan = SyncPlan.make(mac: macManifest, pad: padManifest, base: startOver ? [:] : base)
 
             // 1. Pagine dall'iPad
             try await channel.send(.request(Array(plan.fromPad)))
             if !plan.fromPad.isEmpty || !plan.deleteOnMac.isEmpty { try safetyCopy() }
             var copiesForPad: [UUID] = []
             let parents = try await SyncStream.receivePages(over: channel, transform: { dto in
-                let current = SyncData.page(dto.id, in: context)
+                let current = try SyncData.page(dto.id, in: context)
                 // Modificata qui anche durante la sincronizzazione: è un conflitto anche se prima non lo era.
                 let changedHere = current.map { SyncData.fingerprint($0) != macManifest[dto.id] } ?? false
                 guard let current, plan.conflicts.contains(dto.id) || changedHere else { return [dto] }
@@ -283,45 +293,49 @@ final class SyncServer {
                     copiesForPad.append(copy.id)
                     return [copy]
                 }
-            }, write: { SyncData.upsert($0, in: context) }, progress: { status = "Ricevute \($0) pagine da \(padName)…" })
-            SyncData.link(parents: parents, in: context)
+            }, write: { try SyncData.upsert($0, in: context) }, progress: { status = "Ricevute \($0) pagine da \(padName)…" })
+            try SyncData.link(parents: parents, in: context)
             // Una pagina eliminata sull'iPad ma modificata qui durante la sincronizzazione resta.
-            let deletions = plan.deleteOnMac.filter { id in SyncData.page(id, in: context).map { SyncData.fingerprint($0) == macManifest[id] } ?? false }
-            SyncData.delete(Set(deletions), in: context)
+            let deletions = try plan.deleteOnMac.filter { id in try SyncData.page(id, in: context).map { SyncData.fingerprint($0) == macManifest[id] } ?? false }
+            try SyncData.delete(Set(deletions), in: context)
 
             // 2. Pagine per l'iPad: prima i genitori, così l'iPad le collega subito.
             let outgoing = Array(plan.toPad.union(copiesForPad))
-            try await SyncStream.sendPages(outgoing, lookup: { SyncData.page($0, in: context) }, over: channel,
+            try await SyncStream.sendPages(outgoing, lookup: { try SyncData.page($0, in: context) }, over: channel,
                                            progress: { status = "Inviate \($0) di \(outgoing.count) pagine a \(padName)…" })
             try await channel.send(.pagesDone)
             try await channel.send(.finish(delete: Array(plan.deleteOnPad)))
 
             // Studio: materie e materiali. Se tutti e due li hanno cambiati vince il più recente (la materia del Mac).
             guard case .studyHello(let padStudy) = try await channel.receive() else { throw SyncError.unexpected }
-            let macStudy = SyncStudy.manifest(context)
-            var studyPlan = SyncPlan.make(mac: macStudy, pad: padStudy, base: loadBase(padID, study: true))
+            let macStudy = try SyncStudy.manifest(context)
+            var studyPlan = SyncPlan.make(mac: macStudy, pad: padStudy, base: startOver ? [:] : loadBase(padID, study: true))
             try await channel.send(.studyRequest(Array(studyPlan.fromPad)))
             if !studyPlan.fromPad.isEmpty || !studyPlan.deleteOnMac.isEmpty { try safetyCopy() }
             let studyIn = try await SyncStudy.receive(over: channel).filter { record in
-                guard studyPlan.conflicts.contains(record.id), let mine = SyncStudy.export(record.id, in: context) else { return true }
+                guard studyPlan.conflicts.contains(record.id), let mine = try SyncStudy.export(record.id, in: context) else { return true }
                 if !record.isSubject && record.updatedAt >= mine.updatedAt { return true }
                 studyPlan.toPad.insert(record.id)
                 return false
             }
-            SyncStudy.upsert(studyIn, in: context)
-            SyncStudy.delete(studyPlan.deleteOnMac, in: context)
+            try SyncStudy.upsert(studyIn, in: context)
+            try SyncStudy.delete(studyPlan.deleteOnMac, in: context)
             try await SyncStudy.send(Array(studyPlan.toPad), from: context, over: channel)
             try await channel.send(.studyFinish(delete: Array(studyPlan.deleteOnPad)))
             guard case .studyFinal(let padStudyFinal) = try await channel.receive() else { throw SyncError.unexpected }
-            let macStudyFinal = SyncStudy.manifest(context)
+            let macStudyFinal = try SyncStudy.manifest(context)
             saveBase(macStudyFinal.filter { padStudyFinal[$0.key] == $0.value }, for: padID, study: true)
 
             // 3. Le impronte uguali da tutte e due le parti diventano il punto di partenza della prossima volta.
             guard case .done(let padFinal) = try await channel.receive() else { throw SyncError.unexpected }
-            let macFinal = SyncData.manifest(context)
+            try SyncData.save(context)
+            let macFinal = try SyncData.manifest(context)
             saveBase(macFinal.filter { padFinal[$0.key] == $0.value }, for: padID)
-            devices[deviceIndex].lastSync = Date()
-            devices[deviceIndex].name = padName
+            // Cercato di nuovo: nel frattempo l'iPad può essere stato tolto da Impostazioni.
+            if let index = devices.firstIndex(where: { $0.id == padID }) {
+                devices[index].lastSync = Date()
+                devices[index].name = padName
+            }
             saveDevices()
             let received = plan.fromPad.count + deletions.count + studyIn.count + studyPlan.deleteOnMac.count
             let sent = outgoing.count + plan.deleteOnPad.count + studyPlan.toPad.count + studyPlan.deleteOnPad.count
@@ -336,7 +350,7 @@ final class SyncServer {
     }
 }
 
-/// Impostazioni → Sincronizzazione con iPad.
+/// Impostazioni → iPad.
 struct SyncSettingsSection: View {
     private var server = SyncServer.shared
 
@@ -372,8 +386,7 @@ struct SyncSettingsSection: View {
         } header: {
             Text("Sincronizzazione con iPad")
         } footer: {
-            Text("Mac e iPad si scambiano le pagine sulla stessa rete Wi-Fi, senza iCloud: tocca Sincronizza sull'iPad con ArqPad aperto anche qui. Il collegamento è cifrato e prima di ogni sincronizzazione il Mac fa una copia del database. Se una pagina è stata cambiata su tutti e due, restano entrambe le versioni.")
-                .font(.footnote).foregroundStyle(.secondary)
+            SettingsNote("Mac e iPad si scambiano le pagine sulla stessa rete Wi-Fi, senza iCloud: tocca Sincronizza sull'iPad con ArqPad aperto anche qui. Il collegamento è cifrato e prima di ogni sincronizzazione il Mac fa una copia del database. Se una pagina è stata cambiata su tutti e due, restano entrambe le versioni.")
         }
     }
 }

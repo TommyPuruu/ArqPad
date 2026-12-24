@@ -152,6 +152,11 @@ final class TutorController {
     @ObservationIgnored private var process: Process?
     @ObservationIgnored private let server = TutorMCPServer()
     @ObservationIgnored private var lineBuffer = Data()
+    /// Testo arrivato ma non ancora mostrato: si aggiorna la chat poche volte al secondo, non a ogni parola.
+    @ObservationIgnored private var pendingText = ""
+    @ObservationIgnored private var flushTask: Task<Void, Never>?
+    /// Ultima richiesta, per poterla rifare se qualcosa va storto.
+    @ObservationIgnored private var lastRequest: (prompt: String, display: String?, attachments: [TutorAttachment])?
     @ObservationIgnored weak var workspace: Workspace?
     /// Contesto in più per il prompt di sistema (es. la materia).
     @ObservationIgnored var context: (() -> String)?
@@ -161,8 +166,9 @@ final class TutorController {
     init(workspace: Workspace) {
         self.workspace = workspace
         server.handleTool = { [weak self] name, args in
-            guard let workspace = self?.workspace else { return ("ArqPad non è pronto.", true) }
-            return TutorTools.run(name, args, workspace: workspace)
+            guard let self, let workspace = self.workspace else { return TutorTools.Output(text: "ArqPad non è pronto.", isError: true) }
+            self.describe(TutorTools.activity(name, args, workspace), tool: name)
+            return await TutorTools.run(name, args, workspace: workspace)
         }
     }
 
@@ -178,17 +184,6 @@ final class TutorController {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    static let systemPrompt = """
-    Sei il tutor di studio dentro Quaderno, l'app di appunti dell'utente (studente universitario). Rispondi sempre in italiano, \
-    in modo chiaro e incoraggiante, con Markdown semplice (titoli brevi, elenchi, grassetto). Non usare mai emoji. \
-    Le formule vanno in LaTeX su una riga da sola tra $$ e $$.
-    Hai degli strumenti per leggere gli appunti: prima di spiegare un argomento di studio cerca e leggi le pagine pertinenti, \
-    basati su quello che c'è scritto e cita i titoli delle pagine che hai usato. Se negli appunti manca qualcosa, dillo e poi \
-    integra con le tue conoscenze, distinguendo bene le due cose. Non inventare il contenuto degli appunti.
-    Quando l'utente chiede "questa pagina" usa pagina_aperta. Per i quiz fai una domanda alla volta e aspetta la risposta prima \
-    di correggere. Per i piani di studio chiedi la data dell'esame se non la sai. Crea pagine con crea_pagina solo se l'utente lo chiede.
-    """
-
     /// `display`: testo da mostrare nella chat al posto della richiesta completa (es. dal menu "Tutor").
     /// Gli allegati in attesa partono con questo messaggio.
     func send(_ text: String, display: String? = nil) {
@@ -203,14 +198,19 @@ final class TutorController {
             setupProblem = agent.setupText
             return
         }
+        // Intanto che il tutor parte si leggono gli allegati nuovi: alla prima ricerca sono già pronti.
+        if let workspace { StudyLibrary.shared.prepare(workspace) }
         let history = conversationText()
         setupProblem = nil
         let attached = attachments
         attachments = []
+        lastRequest = (text, display, attached)
         var prompt = text.isEmpty ? "Guarda gli allegati e dimmi cosa ne pensi, in breve." : text
         if !attached.isEmpty {
             prompt += "\n\n" + attached.map(\.prompt).joined(separator: "\n\n")
         }
+        let method = TutorMethod.current.instruction
+        if !method.isEmpty { prompt += "\n\n" + method }
         var message = TutorMessage(role: .user, parts: text.isEmpty && display == nil ? [] : [.text(id: UUID(), display ?? text)])
         if !attached.isEmpty { message.attachments = attached.map(\.forDisplay) }
         messages.append(message)
@@ -226,7 +226,7 @@ final class TutorController {
     /// La conversazione fin qui come testo: ChatGPT e Gemini non riprendono le sessioni come Claude Code.
     private func conversationText() -> String {
         let lines = messages.compactMap { message -> String? in
-            let text = message.parts.compactMap { if case .text(_, let t) = $0 { t } else { nil } }.joined()
+            let text = message.parts.compactMap { if case .text(_, let t) = $0 { t } else { nil } }.joined(separator: "\n\n")
             guard !text.isEmpty else { return nil }
             return (message.role == .user ? "Utente: " : "Tutor: ") + text
         }
@@ -243,7 +243,7 @@ final class TutorController {
             return
         }
         appendPart(.tool(id: UUID(), "\(agent.name) sta scrivendo"))
-        let system = Self.systemPrompt + (context.map { "\n\n" + $0() } ?? "")
+        let system = TutorPrompt.system + (context.map { "\n\n" + $0() } ?? "")
             + "\n\nGli strumenti per leggere gli appunti sono nel server MCP \"quaderno\"."
         var full = system + "\n\n"
         if !history.isEmpty { full += "Conversazione finora:\n\(history)\n\n" }
@@ -360,6 +360,24 @@ final class TutorController {
         messages.append(TutorMessage(role: .assistant, parts: [.text(id: UUID(), text)]))
     }
 
+    /// L'ultima risposta è una risposta del tutor a una richiesta (non un messaggio dell'app come /help).
+    var hasAnswer: Bool {
+        guard !isRunning, messages.count >= 2, let last = messages.last else { return false }
+        return last.role == .assistant && messages[messages.count - 2].role == .user && (last.error != nil || !last.parts.isEmpty)
+    }
+
+    var canRetry: Bool { messages.last?.error != nil && lastRequest != nil }
+
+    var lastAnswer: String { lastAssistantText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Rifà l'ultima richiesta dopo un errore.
+    func retry() {
+        guard !isRunning, hasAnswer, let request = lastRequest else { return }
+        messages.removeLast(2)
+        attachments = request.attachments + attachments
+        send(request.prompt, display: request.display)
+    }
+
     func stop() {
         process?.terminate()
     }
@@ -381,10 +399,11 @@ final class TutorController {
         do {
             try await server.start()
         } catch {
-            finish(error: "Non riesco ad avviare il connettore di Quaderno: \(error.localizedDescription)")
+            finish(error: "Non riesco ad avviare il connettore di ArqPad: \(error.localizedDescription)")
             return
         }
-        var args = baseArgs(prompt: prompt, system: Self.systemPrompt + (context.map { "\n\n" + $0() } ?? ""))
+        let options = await ClaudeOptions.supported(by: claude, environment: Self.environment)
+        var args = baseArgs(options: options, prompt: prompt, system: TutorPrompt.system + (context.map { "\n\n" + $0() } ?? ""))
         args += ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         if let sessionID { args += ["--resume", sessionID] }
 
@@ -401,7 +420,11 @@ final class TutorController {
         out.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
-            Task { @MainActor in self?.consume(data) }
+            Task { @MainActor in
+                // Un programma già finito non deve scrivere nella risposta dopo.
+                guard let self, self.process === process else { return }
+                self.consume(data)
+            }
         }
         process.terminationHandler = { [weak self] p in
             let errText = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
@@ -409,7 +432,8 @@ final class TutorController {
             let reason = p.terminationReason
             Task { @MainActor in
                 out.fileHandleForReading.readabilityHandler = nil
-                guard let self, self.isRunning else { return }
+                // La chiusura della richiesta di prima non deve fermare quella nuova.
+                guard let self, self.isRunning, self.process === p else { return }
                 if reason == .uncaughtSignal { self.finish(error: nil); return }
                 self.finish(error: status == 0 ? nil : Self.explain(errText))
             }
@@ -423,7 +447,7 @@ final class TutorController {
     }
 
     /// Argomenti comuni: connettore di Quaderno, solo i suoi strumenti, prompt di sistema, modello e ragionamento.
-    private func baseArgs(prompt: String, system: String) -> [String] {
+    private func baseArgs(options: Set<String>, prompt: String, system: String) -> [String] {
         let mcp: [String: Any] = ["mcpServers": ["quaderno": [
             "type": "http", "url": server.url, "headers": ["Authorization": "Bearer \(server.token)"],
         ]]]
@@ -432,7 +456,13 @@ final class TutorController {
                     "--mcp-config", mcpJSON, "--strict-mcp-config",
                     // Solo gli strumenti di Quaderno: niente terminale, niente file del Mac.
                     "--tools", "", "--allowedTools", "mcp__quaderno",
-                    "--append-system-prompt", system]
+                    // Al posto delle istruzioni per programmare di Claude Code, solo quelle del tutor.
+                    "--system-prompt", system]
+        // Le istruzioni cambiano (metodo, stato degli argomenti): vanno rilette anche nelle chat già iniziate.
+        if options.contains("--system-prompt-snapshot") { args += ["--system-prompt-snapshot", "off"] }
+        // Niente impostazioni, estensioni o note personali di Claude Code: il tutor parte più in fretta e non le legge.
+        if options.contains("--setting-sources") { args += ["--setting-sources", ""] }
+        if options.contains("--disable-slash-commands") { args += ["--disable-slash-commands"] }
         let defaults = UserDefaults.standard
         if let model = defaults.string(forKey: "tutorModel"), !model.isEmpty { args += ["--model", model] }
         if let effort = defaults.string(forKey: "tutorEffort"), !effort.isEmpty { args += ["--effort", effort] }
@@ -446,10 +476,13 @@ final class TutorController {
         return folder
     }
 
-    private static var environment: [String: String] {
+    fileprivate static var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         env["PATH"] = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", env["PATH"] ?? ""].joined(separator: ":")
+        // Le letture lunghe non vanno tagliate, e una scansione può richiedere un po'.
+        env["MAX_MCP_OUTPUT_TOKENS"] = "60000"
+        env["MCP_TOOL_TIMEOUT"] = "120000"
         return env
     }
 
@@ -462,11 +495,12 @@ final class TutorController {
     func generate(_ prompt: String) async throws -> String {
         guard let claude = Self.claudePath() else { throw GenerationError(message: "Claude Code non è installato su questo Mac.") }
         do { try await server.start() } catch {
-            throw GenerationError(message: "Non riesco ad avviare il connettore di Quaderno: \(error.localizedDescription)")
+            throw GenerationError(message: "Non riesco ad avviare il connettore di ArqPad: \(error.localizedDescription)")
         }
-        let system = Self.systemPrompt + (context.map { "\n\n" + $0() } ?? "")
+        let system = TutorPrompt.system + (context.map { "\n\n" + $0() } ?? "")
             + "\n\nStai preparando materiale di studio da salvare in ArqPad: rispondi solo nel formato richiesto, senza domande."
-        let args = baseArgs(prompt: prompt, system: system) + ["--output-format", "json"]
+        let options = await ClaudeOptions.supported(by: claude, environment: Self.environment)
+        let args = baseArgs(options: options, prompt: prompt, system: system) + ["--output-format", "json"]
         let (data, _) = try await Self.runOnce(path: claude, args: args, folder: Self.workFolder, environment: Self.environment, name: "Claude Code")
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             let raw = String(data: data, encoding: .utf8) ?? ""
@@ -526,11 +560,12 @@ final class TutorController {
                 }
             case "content_block_delta":
                 let delta = event["delta"] as? [String: Any] ?? [:]
-                if delta["type"] as? String == "text_delta", let text = delta["text"] as? String { appendText(text) }
+                if delta["type"] as? String == "text_delta", let text = delta["text"] as? String { queueText(text) }
             default:
                 break
             }
         case "result":
+            flushText()
             if let id = json["session_id"] as? String { sessionID = id }
             let isError = json["is_error"] as? Bool ?? false
             // Se non sono arrivati pezzi in streaming, si usa il testo finale.
@@ -543,12 +578,38 @@ final class TutorController {
         }
     }
 
+    /// Al posto di "Leggo un documento" mostra quale, appena si sa.
+    private func describe(_ text: String?, tool: String) {
+        guard isRunning, let text, let last = messages.indices.last,
+              let index = messages[last].parts.firstIndex(where: { if case .tool(_, let t) = $0 { t == TutorTools.label(tool) } else { false } }) else { return }
+        messages[last].parts[index] = .tool(id: messages[last].parts[index].id, text)
+    }
+
     private var lastAssistantText: String {
         guard let last = messages.last, last.role == .assistant else { return "" }
-        return last.parts.compactMap { if case .text(_, let t) = $0 { t } else { nil } }.joined()
+        return last.parts.compactMap { if case .text(_, let t) = $0 { t } else { nil } }.joined(separator: "\n\n")
+    }
+
+    private func queueText(_ text: String) {
+        pendingText += text
+        guard flushTask == nil else { return }
+        flushTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            self?.flushText()
+        }
+    }
+
+    private func flushText() {
+        flushTask?.cancel()
+        flushTask = nil
+        guard !pendingText.isEmpty else { return }
+        let text = pendingText
+        pendingText = ""
+        appendText(text)
     }
 
     private func appendPart(_ part: TutorMessage.Part) {
+        flushText()
         guard let index = messages.indices.last, messages[index].role == .assistant else { return }
         messages[index].parts.append(part)
     }
@@ -564,6 +625,7 @@ final class TutorController {
 
     private func finish(error: String?) {
         guard isRunning else { return }
+        flushText()
         isRunning = false
         process = nil
         if let error, let index = messages.indices.last { messages[index].error = error }
@@ -583,6 +645,35 @@ final class TutorController {
         if lower.contains("limit") { return "Hai raggiunto il limite di utilizzo del tuo abbonamento. Riprova più tardi." }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Claude Code si è chiuso senza rispondere." : String(trimmed.prefix(400))
+    }
+}
+
+/// Quali opzioni conosce la versione di Claude Code installata: una sconosciuta lo farebbe chiudere con un errore.
+nonisolated private enum ClaudeOptions {
+    @MainActor private static var known: [String: Set<String>] = [:]
+
+    @MainActor static func supported(by path: String, environment: [String: String]) async -> Set<String> {
+        let resolved = URL(filePath: path).resolvingSymlinksInPath()
+        let modified = (try? resolved.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0
+        let key = "\(resolved.path)|\(modified)"
+        if let hit = known[key] { return hit }
+        let help = await Task.detached(priority: .userInitiated) { () -> String in
+            let process = Process()
+            process.executableURL = URL(filePath: path)
+            process.arguments = ["--help"]
+            process.environment = environment
+            let out = Pipe()
+            process.standardOutput = out
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return "" }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }.value
+        let found = Set(["--system-prompt-snapshot", "--setting-sources", "--disable-slash-commands"].filter { help.contains($0) })
+        if !help.isEmpty { known[key] = found }
+        return found
     }
 }
 #endif

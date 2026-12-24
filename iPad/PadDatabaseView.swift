@@ -2,20 +2,29 @@ import SwiftUI
 
 // MARK: - Contenitore: barra + vista attiva (come DatabaseView del Mac)
 
+extension EnvironmentValues {
+    @Entry var databaseIsInline = false
+}
+
 struct PadDatabaseView: View {
     let database: Page
+    /// Dentro una pagina l'altezza non deve cambiare: sotto ci possono essere dei disegni.
+    let isInline: Bool
     @State private var controller: DatabaseController
 
-    init(database: Page, store: PadStore) {
+    init(database: Page, store: PadStore, isInline: Bool = false) {
         self.database = database
+        self.isInline = isInline
         _controller = State(initialValue: DatabaseController(database: database, workspace: store))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PadDatabaseToolbar(controller: controller)
+            PadDatabaseToolbar(controller: controller, isInline: isInline)
                 .padding(.bottom, 6)
-            Divider().opacity(0.6)
+                // I pulsanti da 44 punti non devono alzare la barra di prima, alta 36.
+                .padding(.vertical, isInline ? -4 : 0)
+            Divider()
             Group {
                 switch controller.activeView.layout {
                 case .table: PadTableLayout(controller: controller)
@@ -30,6 +39,7 @@ struct PadDatabaseView: View {
             }
             .padding(.top, 6)
         }
+        .environment(\.databaseIsInline, isInline)
         .id(controller.activeView.id)
         .onAppear { controller.runRecurring() }
     }
@@ -53,7 +63,7 @@ struct PadInlineDatabase: View {
                 .buttonStyle(.glass).buttonBorderShape(.circle)
                 Spacer()
             }
-            PadDatabaseView(database: database, store: store)
+            PadDatabaseView(database: database, store: store, isInline: true)
         }
         .padding(.vertical, 8)
     }
@@ -63,48 +73,24 @@ struct PadInlineDatabase: View {
 
 struct PadDatabaseToolbar: View {
     @Bindable var controller: DatabaseController
+    var isInline = false
     @State private var showFilter = false
     @State private var showSort = false
     @State private var showViewMenu: String?
+    @State private var width: CGFloat = 0
 
     var body: some View {
-        let schema = controller.schema
-        let view = controller.activeView
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(schema.views) { item in
-                            PadViewTab(view: item, isActive: item.id == view.id, controller: controller)
-                        }
-                        Menu {
-                            Section("Aggiungi una vista") {
-                                ForEach(ViewLayout.allCases) { layout in
-                                    Button { controller.addView(layout) } label: { Label(layout.name, systemImage: layout.symbol) }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "plus").frame(width: 22, height: 22)
-                        }
-                        .buttonStyle(.glass).buttonBorderShape(.circle)
-                        .disabled(schema.isLocked)
-                    }
-                    .padding(.vertical, 2)
+            // Accanto alla barra laterale, in verticale, le viste vanno su una riga loro: si vedono tutte.
+            if !isInline, width > 0, width < 560 {
+                tabs
+                HStack(spacing: 2) { tools }
+            } else {
+                HStack(spacing: 2) {
+                    tabs
+                    Spacer(minLength: 4)
+                    tools
                 }
-                .scrollIndicators(.hidden)
-                Spacer(minLength: 4)
-                let hasFilter = !view.filters.isEmpty || !view.filterGroups.isEmpty
-                iconButton("line.3.horizontal.decrease", active: hasFilter) { showFilter = true }
-                    .popover(isPresented: $showFilter) { PadFilterPanel(controller: controller) }
-                iconButton("arrow.up.arrow.down", active: !view.sorts.isEmpty) { showSort = true }
-                    .popover(isPresented: $showSort) { PadSortPanel(controller: controller) }
-                iconButton("magnifyingglass", active: controller.isSearching) {
-                    controller.isSearching.toggle()
-                    if !controller.isSearching { controller.search = "" }
-                }
-                iconButton("slider.horizontal.3", active: false) { controller.showSettings = true }
-                    .popover(isPresented: $controller.showSettings) { PadViewSettings(controller: controller) }
-                PadNewRowButton(controller: controller)
             }
             if controller.isSearching {
                 HStack {
@@ -117,19 +103,57 @@ struct PadDatabaseToolbar: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .frame(height: 40)
-                .glassEffect(.regular, in: .capsule)
+                .frame(height: 44)
+                .background(Color(.tertiarySystemFill), in: .capsule)
                 .frame(maxWidth: 360)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    private func iconButton(_ symbol: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).frame(width: 22, height: 22)
+    private var tabs: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 2) {
+                ForEach(controller.schema.views) { item in
+                    PadViewTab(view: item, isActive: item.id == controller.activeView.id, controller: controller)
+                }
+                Menu {
+                    Section("Aggiungi una vista") {
+                        ForEach(ViewLayout.allCases) { layout in
+                            Button { controller.addView(layout) } label: { Label(layout.name, systemImage: layout.symbol) }
+                        }
+                    }
+                } label: {
+                    ToolbarIcon(symbol: "plus")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Aggiungi una vista")
+                .disabled(controller.schema.isLocked)
+            }
+            .padding(.vertical, 2)
         }
-        .buttonStyle(.glass).buttonBorderShape(.circle)
-        .tint(active ? Color.accentColor : nil)
+        .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder private var tools: some View {
+        let view = controller.activeView
+        let hasFilter = !view.filters.isEmpty || !view.filterGroups.isEmpty
+        iconButton("line.3.horizontal.decrease", "Filtro", active: hasFilter) { showFilter = true }
+            .popover(isPresented: $showFilter) { PadFilterPanel(controller: controller) }
+        iconButton("arrow.up.arrow.down", "Ordina", active: !view.sorts.isEmpty) { showSort = true }
+            .popover(isPresented: $showSort) { PadSortPanel(controller: controller) }
+        iconButton("magnifyingglass", "Cerca", active: controller.isSearching) {
+            controller.isSearching.toggle()
+            if !controller.isSearching { controller.search = "" }
+        }
+        iconButton("slider.horizontal.3", "Impostazioni vista", active: false) { controller.showSettings = true }
+            .popover(isPresented: $controller.showSettings) { PadViewSettings(controller: controller) }
+        PadNewRowButton(controller: controller)
+    }
+
+    private func iconButton(_ symbol: String, _ name: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) { ToolbarIcon(symbol: symbol, isActive: active) }
+            .buttonStyle(.plain).accessibilityLabel(name)
     }
 }
 
@@ -141,12 +165,7 @@ struct PadNewRowButton: View {
         if controller.schema.isLocked {
             Image(systemName: "lock.fill").foregroundStyle(.tertiary).frame(width: 30)
         } else {
-            GlassEffectContainer(spacing: 4) {
-                HStack(spacing: 4) {
-                    Button { controller.addRow(open: controller.activeView.layout != .table) } label: {
-                        Label("Nuovo", systemImage: "plus")
-                    }
-                    .buttonStyle(.glassProminent).buttonBorderShape(.capsule)
+            NewRowCapsule { controller.addRow(open: controller.activeView.layout != .table) } templates: {
                     Menu {
                         Button { controller.addRow(template: nil, open: true) } label: { Label("Pagina vuota", systemImage: "doc") }
                         let templates = controller.database.databaseTemplates
@@ -180,12 +199,11 @@ struct PadNewRowButton: View {
                         Divider()
                         Button { controller.addTemplate() } label: { Label("Nuovo modello…", systemImage: "doc.badge.plus") }
                     } label: {
-                        Image(systemName: "chevron.down").frame(width: 18, height: 22)
+                        NewRowChevron()
                     }
-                    .buttonStyle(.glassProminent).buttonBorderShape(.circle)
-                }
+                    .accessibilityLabel("Modelli")
             }
-            .fixedSize()
+            .padding(.leading, 6)
         }
     }
 }
@@ -201,12 +219,10 @@ struct PadViewTab: View {
         Button {
             if isActive { editing = true } else { controller.activeViewID = view.id }
         } label: {
-            Label(view.name, systemImage: view.layout.symbol)
-                .lineLimit(1)
-                .fontWeight(isActive ? .semibold : .regular)
-                .foregroundStyle(isActive ? .primary : .secondary)
+            ViewTabLabel(name: view.name, symbol: view.layout.symbol, isActive: isActive)
         }
-        .buttonStyle(.glass).buttonBorderShape(.capsule)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .popover(isPresented: $editing) {
             PadViewMenu(view: view, controller: controller) { editing = false }
         }
@@ -348,12 +364,8 @@ struct PadGroupHeader: View {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.right").font(.footnote.weight(.bold))
                     .rotationEffect(.degrees(collapsed ? 0 : 90)).foregroundStyle(.secondary)
-                if let color = group.color, property?.type.hasOptions == true {
-                    PadOptionChip(option: SelectOption(name: group.title, color: color), isStatus: property?.type == .status)
-                } else {
-                    Text(group.title).font(.headline)
-                }
-                Text("\(group.rows.count)").foregroundStyle(.tertiary)
+                GroupTitle(title: group.title, color: property?.type.hasOptions == true ? group.color.map { PadOptionColor.dot($0) } : nil,
+                           count: group.rows.count)
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -400,8 +412,7 @@ struct PadHeaderCell: View {
     var body: some View {
         Button { editing = true } label: {
             HStack(spacing: 6) {
-                Image(systemName: property.type.symbol).font(.footnote)
-                Text(property.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(property.name).font(Look.sideHeader).lineLimit(1)
                 Spacer(minLength: 0)
                 if controller.activeView.sorts.contains(where: { $0.propertyID == property.id }) {
                     Image(systemName: "arrow.up.arrow.down").font(.caption2)
@@ -448,7 +459,7 @@ struct PadTableRow: View {
                 }
                 .frame(width: width(property, props), alignment: .leading)
                 .overlay(alignment: .trailing) {
-                    if view.verticalLines { Rectangle().fill(Color(.separator)).frame(width: 0.5) }
+                    if view.verticalLines { Rectangle().fill(Color(.separator).opacity(0.5)).frame(width: 0.5) }
                 }
             }
             Color.clear.frame(width: 44)
@@ -515,10 +526,10 @@ struct PadTableFooter: View {
                     HStack(spacing: 4) {
                         Spacer(minLength: 0)
                         if let calc, let value = Calculation.compute(calc, values: rows.map { resolver.value($0, property) }) {
-                            Text(Calculation.shortLabel(calc)).foregroundStyle(.tertiary)
-                            Text(resolver.display(value, property)).foregroundStyle(.primary)
+                            Text(Calculation.shortLabel(calc)).foregroundStyle(Color(.secondaryLabel))
+                            Text(resolver.display(value, property)).foregroundStyle(Color(.label))
                         } else {
-                            Text("Calcola").foregroundStyle(.quaternary)
+                            Text("Calcola").foregroundStyle(Color(.tertiaryLabel))
                         }
                     }
                     .font(.footnote)

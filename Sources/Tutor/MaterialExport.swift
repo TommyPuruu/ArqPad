@@ -15,8 +15,17 @@ enum MaterialExport {
         panel.prompt = "Esporta"
         panel.message = "Esporta «\(item.title)» in PDF"
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return await write(item, to: url) ? url : nil
+    }
+
+    /// Impagina il materiale e scrive il PDF.
+    static func write(_ item: StudyItem, to url: URL) async -> Bool {
         // Le formule vengono disegnate con KaTeX, come nell'app, prima di impaginare.
         let formulas = await renderFormulas(in: markdown(for: item))
+        var inlinePictures: [String: MathPicture] = [:]
+        for tex in inlineFormulas(in: markdown(for: item)) {
+            inlinePictures[tex] = await MathPicture.render(tex, display: false, size: 10.5, dark: false)
+        }
 
         let printInfo = NSPrintInfo()
         printInfo.paperSize = NSSize(width: 595.28, height: 841.89) // A4
@@ -36,52 +45,38 @@ enum MaterialExport {
         textView.textContainer?.lineFragmentPadding = 0
         textView.backgroundColor = .white
         textView.drawsBackground = true
-        textView.textStorage?.setAttributedString(document(for: item, formulas: formulas))
+        textView.textStorage?.setAttributedString(document(for: item, formulas: formulas, inlinePictures: inlinePictures))
         textView.sizeToFit()
 
         let operation = NSPrintOperation(view: textView, printInfo: printInfo)
         operation.showsPrintPanel = false
         operation.showsProgressPanel = false
-        guard operation.run() else { return nil }
-        return url
+        return operation.run()
     }
 
     // MARK: Formule
 
-    /// Le formule su riga propria ($$…$$ o \[…\]), anche su più righe, nell'ordine in cui compaiono.
+    /// Il testo riga per riga, con le formule su riga propria già separate.
     static func splitLines(_ text: String) -> [(line: String, math: String?)] {
         var out: [(String, String?)] = []
-        var buffer: [String]?
-        for raw in text.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if var current = buffer {
-                if line.hasSuffix("$$") || line.hasSuffix("\\]") {
-                    current.append(String(line.dropLast(2)))
-                    out.append(("", current.joined(separator: " ")))
-                    buffer = nil
-                } else {
-                    current.append(line)
-                    buffer = current
-                }
-                continue
-            }
-            let opens = line.hasPrefix("$$") ? "$$" : line.hasPrefix("\\[") ? "\\[" : nil
-            if let opens {
-                let rest = String(line.dropFirst(2))
-                let closes = opens == "$$" ? "$$" : "\\]"
-                if rest.hasSuffix(closes), rest.count >= 2 {
-                    out.append(("", String(rest.dropLast(2))))
-                } else if rest.isEmpty || !rest.contains(closes) {
-                    buffer = rest.isEmpty ? [] : [rest]
-                } else {
-                    out.append((raw, nil))
-                }
+        var math: [String]?
+        for raw in StudyParser.canonical(text).components(separatedBy: "\n") {
+            let isMark = raw.trimmingCharacters(in: .whitespaces) == "$$"
+            if let lines = math {
+                if isMark { out.append(("", lines.joined(separator: "\n"))); math = nil } else { math = lines + [raw] }
+            } else if isMark {
+                math = []
             } else {
                 out.append((raw, nil))
             }
         }
-        if let buffer { out.append(("$$" + buffer.joined(separator: " "), nil)) }
+        if let math { out.append(("", math.joined(separator: "\n"))) }
         return out
+    }
+
+    /// Formule dentro le frasi, disegnate alla dimensione del testo.
+    private static func inlineFormulas(in text: String) -> Set<String> {
+        Set(splitLines(text).flatMap { StudyParser.line($0.line).formulas })
     }
 
     private static func mathKey(_ tex: String) -> MathRenderer.Key {
@@ -139,7 +134,7 @@ enum MaterialExport {
     }
 
     /// Markdown → testo impaginato: titoli, elenchi, citazioni, grassetto e corsivo.
-    static func document(for item: StudyItem, formulas: [String: NSImage] = [:]) -> NSAttributedString {
+    static func document(for item: StudyItem, formulas: [String: NSImage] = [:], inlinePictures: [String: MathPicture] = [:]) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let ink = NSColor.black
         let soft = NSColor(white: 0.35, alpha: 1)
@@ -155,8 +150,9 @@ enum MaterialExport {
         }
 
         func inline(_ text: String, font: NSFont, color: NSColor, style: NSParagraphStyle) -> NSAttributedString {
-            let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-            let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+            let line = StudyParser.line(text)
+            let parsed = line.text
+            var nextFormula = 0
             let out = NSMutableAttributedString()
             for run in parsed.runs {
                 var runFont = font
@@ -171,9 +167,28 @@ enum MaterialExport {
                         runFont = NSFont(descriptor: descriptor, size: font.pointSize) ?? font
                     }
                 }
-                out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: [
-                    .font: runFont, .foregroundColor: color, .paragraphStyle: style,
-                ]))
+                let attributes: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: color, .paragraphStyle: style]
+                for part in StudyParser.split(String(parsed[run.range].characters)) {
+                    guard part == String(StudyParser.placeholder), nextFormula < line.formulas.count else {
+                        out.append(NSAttributedString(string: part, attributes: attributes))
+                        continue
+                    }
+                    let tex = line.formulas[nextFormula]
+                    nextFormula += 1
+                    guard let picture = inlinePictures[tex] else {
+                        out.append(NSAttributedString(string: tex, attributes: attributes))
+                        continue
+                    }
+                    // Nei titoli la formula cresce con il testo.
+                    let factor = min(font.pointSize / 11.5, 470 / max(picture.size.width, 1))
+                    let attachment = NSTextAttachment()
+                    attachment.image = picture.native
+                    attachment.bounds = CGRect(x: 0, y: (picture.baseline - picture.size.height) * factor,
+                                               width: picture.size.width * factor, height: picture.size.height * factor)
+                    let piece = NSMutableAttributedString(attachment: attachment)
+                    piece.addAttributes(attributes, range: NSRange(location: 0, length: piece.length))
+                    out.append(piece)
+                }
             }
             out.append(NSAttributedString(string: "\n", attributes: [.font: font, .paragraphStyle: style]))
             return out

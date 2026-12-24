@@ -44,7 +44,7 @@ final class NotesPipeline {
         .init(kind: .requirement, text: "Struttura chiara: titolo, breve indice degli argomenti e sezioni con titoli che seguono l'ordine del corso."),
         .init(kind: .requirement, text: "Ogni definizione ben in evidenza, con il termine in grassetto e la definizione completa e precisa."),
         .init(kind: .requirement, text: "Teoremi, proprietà e leggi con enunciato, ipotesi e tesi; la dimostrazione o derivazione se c'è nelle fonti."),
-        .init(kind: .requirement, text: "Formule in LaTeX su un blocco a sé, con la spiegazione di ogni simbolo e dell'unità di misura quando serve."),
+        .init(kind: .requirement, text: "Formule in LaTeX, quelle importanti su un blocco a sé, con la spiegazione di ogni simbolo e dell'unità di misura quando serve."),
         .init(kind: .requirement, text: "Almeno un esempio svolto o un caso concreto per ogni concetto importante."),
         .init(kind: .requirement, text: "Collegamenti tra gli argomenti e prerequisiti da sapere prima."),
         .init(kind: .requirement, text: "Alla fine un riassunto in punti e 5 domande di autoverifica con la risposta."),
@@ -57,9 +57,10 @@ final class NotesPipeline {
     ]
 }
 
-/// Impostazioni → Pipeline per gli appunti: requisiti e controlli, da modificare, aggiungere o spegnere.
+/// Impostazioni → Appunti: requisiti e controlli, da modificare, aggiungere o spegnere.
 struct NotesPipelineSettings: View {
     @State private var pipeline = NotesPipeline.shared
+    @State private var confirmReset = false
 
     var body: some View {
         Section {
@@ -68,10 +69,9 @@ struct NotesPipelineSettings: View {
                 pipeline.rules.append(PipelineRule(kind: .requirement, text: ""))
             }
         } header: {
-            Text("Appunti del tutor: requisiti")
+            Text("Requisiti")
         } footer: {
-            Text("Come il tutor scrive gli appunti (in ArqPad o in PDF) quando glieli chiedi dalla pagina di una materia.")
-                .font(.footnote).foregroundStyle(.secondary)
+            SettingsNote("Come il tutor scrive gli appunti, in ArqPad o in PDF, quando glieli chiedi dalla pagina di una materia.")
         }
         Section {
             rules(.check)
@@ -79,15 +79,17 @@ struct NotesPipelineSettings: View {
                 pipeline.rules.append(PipelineRule(kind: .check, text: ""))
             }
         } header: {
-            Text("Appunti del tutor: controlli")
+            Text("Controlli")
         } footer: {
-            HStack(alignment: .top) {
-                Text("Dopo la prima stesura il tutor rilegge le fonti, verifica gli appunti con questi controlli e corregge quello che non va.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Spacer()
-                Button("Ripristina predefiniti") { pipeline.reset() }
-                    .controlSize(.small)
-            }
+            SettingsNote("Dopo la prima stesura il tutor rilegge le fonti, verifica gli appunti con questi controlli e corregge quello che non va.")
+        }
+        Section {
+            Button("Ripristina predefiniti…") { confirmReset = true }
+                .confirmationDialog("Ripristinare requisiti e controlli predefiniti?", isPresented: $confirmReset) {
+                    Button("Ripristina", role: .destructive) { pipeline.reset() }
+                } message: {
+                    Text("Quelli che hai aggiunto o modificato vanno persi.")
+                }
         }
     }
 
@@ -104,8 +106,10 @@ struct NotesPipelineSettings: View {
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .foregroundStyle(rule.enabled ? .primary : .secondary)
+                    // L'id si legge prima: leggerlo dalla riga mentre l'elenco cambia chiudeva l'app.
+                    let id = rule.id
                     Button {
-                        pipeline.rules.removeAll { $0.id == rule.id }
+                        pipeline.rules.removeAll { $0.id == id }
                     } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.borderless).foregroundStyle(.secondary)
                         .help("Elimina")
@@ -192,7 +196,7 @@ struct NotesCreator: View {
                 } header: {
                     Text("Requisiti e controlli")
                 } footer: {
-                    Text("Si modificano in Impostazioni → Studio. Qui puoi spegnerne qualcuno solo per questa volta.")
+                    Text("Si modificano in Impostazioni → Appunti. Qui puoi spegnerne qualcuno solo per questa volta.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -233,14 +237,16 @@ extension Workspace {
         let sourceList = sources.map { "- \($0.displayTitle) (id: \($0.id.uuidString))" }.joined(separator: "\n")
         let draftPrompt = """
         Scrivi appunti universitari \(request.depth.lowercased()) dal titolo «\(title)» per la materia «\(subject.name)».
-        Fonti da leggere tutte con leggi_pagina prima di scrivere (contengono anche il testo dei PDF):
+        Fonti da leggere tutte per intero prima di scrivere, con leggi_pagina e poi leggi_documento per ogni allegato, parte dopo parte fino alla fine. Se una formula esce rovinata o c'è una figura importante usa guarda:
         \(sourceList)
 
         Requisiti:
         \(requirements.enumerated().map { "\($0.offset + 1). \($0.element.text)" }.joined(separator: "\n"))
         \(request.notes.isEmpty ? "" : "\nIndicazioni dell'utente: \(request.notes)")
 
-        Formato: Markdown (# titolo, ## sezioni, - elenchi, **grassetto**, > per le definizioni). Ogni formula va in un blocco: una riga con solo $$, la formula LaTeX, una riga con solo $$. Niente emoji. Rispondi solo con gli appunti, a partire dalla riga «# \(title)».
+        Formato: Markdown (# titolo, ## sezioni, - elenchi, **grassetto**, > per le definizioni). Niente emoji.
+        \(TutorPrompt.mathRules)
+        Rispondi solo con gli appunti, a partire dalla riga «# \(title)».
         """
         Task {
             do {
@@ -249,7 +255,7 @@ extension Workspace {
                 if !checks.isEmpty {
                     notesJobs[jobID] = "Verifica di «\(title)» sulle fonti…"
                     let checkPrompt = """
-                    Questa è la bozza degli appunti «\(title)» della materia «\(subject.name)». Rileggi le fonti con leggi_pagina e verificala con questi controlli, correggendo tutto quello che non va:
+                    Questa è la bozza degli appunti «\(title)» della materia «\(subject.name)». Rileggi le fonti con leggi_pagina e leggi_documento e verificala con questi controlli, correggendo tutto quello che non va:
                     \(checks.enumerated().map { "\($0.offset + 1). \($0.element.text)" }.joined(separator: "\n"))
 
                     Fonti:
@@ -292,24 +298,9 @@ extension Workspace {
     }
 
     private func notesPage(title: String, markdown: String, report: String, in parent: Page?) -> Page {
-        var lines = EditorController.parseMarkdown(markdown)
-        if let first = lines.first, first.kind == .heading1 { lines.removeFirst() }
         let page = createPage(in: parent, title: title, open: false, addLink: false)
-        for block in page.blocks ?? [] { context.delete(block) }
-        var all = lines
-        if !report.isEmpty {
-            all.append(EditorController.ParsedLine(kind: .divider, text: ""))
-            all.append(EditorController.ParsedLine(kind: .heading3, text: "Controlli del tutor"))
-            all += EditorController.parseMarkdown(report)
-        }
-        for (i, line) in all.enumerated() {
-            let b = Block(kind: line.kind, text: line.text, indent: line.indent, sortIndex: Double(i))
-            b.isChecked = line.checked
-            b.language = line.language
-            context.insert(b)
-            b.page = page
-        }
-        page.touch()
+        let full = report.isEmpty ? markdown : markdown + "\n\n---\n### Controlli del tutor\n" + report
+        TutorTools.fill(page, markdown: full, workspace: self)
         save()
         return page
     }

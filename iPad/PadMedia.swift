@@ -48,7 +48,7 @@ struct PadPDFBlock: View {
                     if pageCount > 0 {
                         Text(pageCount == 1 ? "1 pagina" : "\(pageCount) pagine").font(.subheadline).foregroundStyle(.secondary)
                     }
-                    Label("Apri", systemImage: "arrow.up.left.and.arrow.down.right")
+                    Label("Apri e scrivi", systemImage: "pencil.and.outline")
                         .font(.subheadline).foregroundStyle(.tint).padding(.top, 6)
                 }
                 Spacer()
@@ -59,61 +59,25 @@ struct PadPDFBlock: View {
         }
         .buttonStyle(.plain)
         .padding(.vertical, 4)
-        .task(id: block.id) { await loadThumbnail() }
+        .task(id: "\(block.id)-\(block.transcriptData?.hashValue ?? 0)") { await loadThumbnail() }
         .fullScreenCover(isPresented: $showViewer) {
             PadPDFViewer(block: block)
         }
+        #if DEBUG
+        .onAppear { if ProcessInfo.processInfo.arguments.contains("-apri-pdf") { showViewer = true } }
+        #endif
     }
 
     private func loadThumbnail() async {
         guard let data = block.fileData else { return }
+        let ink = block.pdfInk.filter { $0.key == 0 }
         let result = await Task.detached(priority: .utility) { () -> (UIImage?, Int) in
-            guard let document = PDFDocument(data: data), let first = document.page(at: 0) else { return (nil, 0) }
-            return (first.thumbnail(of: CGSize(width: 180, height: 240), for: .mediaBox), document.pageCount)
+            guard let document = PDFInk.document(data, ink: ink), let first = document.page(at: 0) else { return (nil, 0) }
+            return (first.thumbnail(of: CGSize(width: 180, height: 240), for: .cropBox), document.pageCount)
         }.value
         thumbnail = result.0
         pageCount = result.1
     }
-}
-
-struct PadPDFViewer: View {
-    let block: Block
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            PadPDFKitView(data: block.fileData)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(block.fileName ?? "PDF")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Fine") { dismiss() }
-                    }
-                    if let url = block.padFileURL() {
-                        ToolbarItem(placement: .primaryAction) {
-                            ShareLink(item: url)
-                        }
-                    }
-                }
-        }
-    }
-}
-
-struct PadPDFKitView: UIViewRepresentable {
-    let data: Data?
-
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
-        view.autoScales = true
-        view.displayMode = .singlePageContinuous
-        view.displayDirection = .vertical
-        view.usePageViewController(false)
-        if let data { view.document = PDFDocument(data: data) }
-        return view
-    }
-
-    func updateUIView(_ view: PDFView, context: Context) {}
 }
 
 // MARK: - Video

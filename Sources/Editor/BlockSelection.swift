@@ -126,6 +126,7 @@ extension EditorController {
                 clearBlockSelection()
                 if first.kind.isTextual { focus(first, caret: .end) }
                 else if first.kind == .equation { editingEquationBlockID = first.id }
+                else if first.kind == .graph { editingGraphBlockID = first.id }
                 else if first.kind == .page, let id = first.linkedPageID { workspace.open(.page(id)) }
             }
         case ([], 48): // Tab
@@ -185,7 +186,7 @@ extension EditorController {
         var number = 0
         for block in blocks {
             let pad = String(repeating: "    ", count: block.indent)
-            let text = block.text.replacingOccurrences(of: "\u{FFFC}", with: "")
+            let text = block.plainWithFormulas { workspace.page(with: $0)?.displayTitle }
             if block.kind == .numbered { number += 1 } else { number = 0 }
             switch block.kind {
             case .heading1: lines.append("# " + text)
@@ -199,7 +200,8 @@ extension EditorController {
             case .callout: lines.append("> " + block.calloutIcon + " " + text)
             case .divider: lines.append("---")
             case .code: lines.append("```" + block.language + "\n" + text + "\n```")
-            case .equation: lines.append("$$\n" + text + "\n$$")
+            case .equation: lines.append("$$\n" + Typst.tex(block.text) + "\n$$")
+            case .graph: lines.append("```grafico\n" + text + "\n```")
             case .drawing:
                 lines.append(pad + "[Disegno]")
             case .recording:
@@ -212,7 +214,7 @@ extension EditorController {
             case .table:
                 let table = block.table
                 for (index, row) in table.rows.enumerated() {
-                    lines.append("| " + row.map { $0.replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ") + " |")
+                    lines.append("| " + row.map(StudyParser.escapedCell).joined(separator: " | ") + " |")
                     if index == 0 { lines.append("|" + String(repeating: " --- |", count: max(1, row.count))) }
                 }
             case .page:

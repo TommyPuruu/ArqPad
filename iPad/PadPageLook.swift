@@ -341,40 +341,52 @@ struct PadSettingsView: View {
     @Environment(PadStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @AppStorage("padTheme") private var theme = PadTheme.auto.rawValue
+    private var sync = PadSync.shared
 
     var body: some View {
+        // Le voci si aprono qui dentro e si torna indietro; prima ognuna chiudeva le Impostazioni.
         NavigationStack {
             Form {
                 Section("Aspetto") {
-                    Picker(selection: $theme) {
-                        ForEach(PadTheme.allCases) { Label($0.title, systemImage: $0.symbol).tag($0.rawValue) }
-                    } label: { Label("Tema", systemImage: "paintbrush") }
+                    Picker("Tema", selection: $theme) {
+                        ForEach(PadTheme.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.extraLarge)
+                    .labelsHidden()
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
-                Section("Scrittura a mano") {
-                    Button { dismiss(); store.showPenSettings = true } label: {
-                        Label("Strumenti penna…", systemImage: "paintpalette").foregroundStyle(.primary)
-                    }
-                    Button { dismiss(); store.showBarSettings = true } label: {
-                        Label("Barra strumenti…", systemImage: "slider.horizontal.below.rectangle").foregroundStyle(.primary)
-                    }
+                Section("Scrittura") {
+                    NavigationLink { PadPenSettingsList() } label: { row("Strumenti penna", "pencil.tip") }
+                    NavigationLink { PadBarSettingsList() } label: { row("Barra strumenti", "slider.horizontal.below.rectangle") }
                 }
                 Section("Sincronizzazione") {
-                    Button { dismiss(); store.showSync = true } label: {
-                        Label("Sincronizza con il Mac…", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.primary)
+                    NavigationLink { PadSyncList() } label: {
+                        LabeledContent {
+                            Text(sync.isPaired ? sync.lastSync.map { $0.formatted(.relative(presentation: .named)) } ?? "Mai" : "Non abbinato")
+                        } label: {
+                            row("Sincronizza con il Mac", "arrow.triangle.2.circlepath")
+                        }
                     }
                 }
-                Section {
+                Section("ArqPad") {
                     LabeledContent("Pagine", value: "\(store.allPages().filter { !$0.isEffectivelyTrashed && !$0.isTeamspace }.count)")
                     LabeledContent("Versione", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-                } header: { Text("ArqPad") }
+                }
             }
             .navigationTitle("Impostazioni")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Fine", systemImage: "checkmark") { dismiss() }
+                    PadDoneButton { dismiss() }
                 }
             }
         }
+    }
+
+    private func row(_ title: String, _ symbol: String) -> some View {
+        Label { Text(title).foregroundStyle(.primary) } icon: { Image(systemName: symbol) }
+            .frame(minHeight: 32)
     }
 }

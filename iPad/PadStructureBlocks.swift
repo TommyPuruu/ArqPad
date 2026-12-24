@@ -556,7 +556,7 @@ struct PadSyncedBlock: View {
                                 store.touch(page)
                                 block.page.map(store.touch)
                             },
-                            onReturn: { _ in }, onDeleteAtStart: {}, onIndent: { _ in }, onFocusChange: { _ in }
+                            onReturn: { _ in false }, onDeleteAtStart: {}, onIndent: { _ in }, onFocusChange: { _ in }
                         )
                     } else {
                         Text(PadRuns.attributed(source.text, runs: source.runs) { store.page(with: $0)?.displayTitle })

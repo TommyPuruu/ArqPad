@@ -32,6 +32,7 @@ struct PadDrawingEditor: View {
                 if loaded {
                     PadDrawingCanvas(drawing: $drawing)
                         .ignoresSafeArea(edges: .bottom)
+                        .overlay(alignment: .bottom) { PadPenBar() }
                 } else {
                     Color.clear
                 }
@@ -40,7 +41,8 @@ struct PadDrawingEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Fine") { finish() }.buttonStyle(.glassProminent)
+                    // La stessa spunta scura sul giallo che chiude la penna sulla pagina.
+                    PadDoneButton { finish() }
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     Button(role: .destructive) { confirmClear = true } label: {
@@ -96,14 +98,14 @@ struct PadDrawingCanvas: UIViewRepresentable {
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.delegate = context.coordinator
         canvas.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        #if targetEnvironment(simulator)
+        // Senza Apple Pencil disegna un dito: per scorrere ne servono due.
+        canvas.panGestureRecognizer.minimumNumberOfTouches = 2
+        #endif
         context.coordinator.canvas = canvas
         context.coordinator.gestures.install(on: canvas, canvas: canvas)
         context.coordinator.gestures.isEnabled = true
-        let picker = PadToolPicker.make()
-        picker.addObserver(canvas)
-        picker.setVisible(true, forFirstResponder: canvas)
-        context.coordinator.picker = picker
-        canvas.toolPicker = picker
+        canvas.penActive = true
         DispatchQueue.main.async {
             canvas.becomeFirstResponder()
             context.coordinator.growIfNeeded()
@@ -122,8 +124,6 @@ struct PadDrawingCanvas: UIViewRepresentable {
 
     static func dismantleUIView(_ canvas: PadInkCanvasView, coordinator: Coordinator) {
         coordinator.gestures.remove()
-        coordinator.picker?.setVisible(false, forFirstResponder: canvas)
-        coordinator.picker?.removeObserver(canvas)
     }
 
     @MainActor
@@ -131,9 +131,10 @@ struct PadDrawingCanvas: UIViewRepresentable {
         var parent: PadDrawingCanvas
         weak var canvas: PadInkCanvasView?
         let gestures = PadInkGestures()
-        var picker: PKToolPicker?
 
         init(parent: PadDrawingCanvas) { self.parent = parent }
+
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { PadPen.shared.closePanel() }
 
         func canvasViewSelectionDidChange(_ canvasView: PKCanvasView) {
             (canvasView as? PadInkCanvasView)?.selectionDidChange()
@@ -148,7 +149,9 @@ struct PadDrawingCanvas: UIViewRepresentable {
         /// Spazio libero sotto l'ultimo tratto, così si può continuare a scrivere scorrendo.
         func growIfNeeded() {
             guard let canvas, canvas.bounds.width > 0 else { return }
-            let needed = max(canvas.bounds.height * 1.5, canvas.drawing.bounds.maxY + canvas.bounds.height * 0.75)
+            // Un disegno vuoto non ha confini (maxY è infinito): la tela diventava infinita e non riceveva i tratti.
+            let bottom = canvas.drawing.strokes.isEmpty ? 0 : canvas.drawing.bounds.maxY
+            let needed = max(canvas.bounds.height * 1.5, bottom + canvas.bounds.height * 0.75)
             if abs(canvas.contentSize.height - needed) > 1 || canvas.contentSize.width != canvas.bounds.width {
                 canvas.contentSize = CGSize(width: canvas.bounds.width, height: needed)
             }

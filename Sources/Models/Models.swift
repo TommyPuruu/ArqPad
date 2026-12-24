@@ -474,6 +474,8 @@ enum BlockKind: String, CaseIterable, Identifiable, Codable {
     case columns2, columns3
     /// Solo per il menu "/": inserisce un'equazione dentro la riga, non è un tipo di blocco salvato.
     case inlineEquation
+    /// Grafico di funzioni: le formule stanno nel testo (una per riga), aspetto e inquadratura in `tableData`.
+    case graph
     /// Solo per i menu: un incorporamento con la ricerca di un luogo in Apple Mappe.
     case map
     /// Solo per la ricerca nel menu "/" (es. "/rosso"): colorano il blocco.
@@ -507,6 +509,7 @@ enum BlockKind: String, CaseIterable, Identifiable, Codable {
         case .divider: "Separatore"
         case .code: "Codice"
         case .page: "Pagina"
+        case .graph: "Grafico di funzioni"
         case .equation: "Equazione in blocco"
         case .table: "Tabella"
         case .image: "Immagine"
@@ -557,7 +560,8 @@ enum BlockKind: String, CaseIterable, Identifiable, Codable {
         case .divider: "Separa visivamente i blocchi."
         case .code: "Inserisci un frammento di codice."
         case .page: "Incorpora una sottopagina."
-        case .equation: "Mostra una formula matematica (LaTeX)."
+        case .graph: "Scrivi una formula, anche a mano, e guarda il suo grafico."
+        case .equation: "Una formula matematica, scritta come in Typst o in LaTeX."
         case .table: "Aggiungi una tabella semplice."
         case .image: "Carica o incorpora un'immagine con un link."
         case .video: "Carica un video o incorpora YouTube, Vimeo…"
@@ -606,6 +610,7 @@ enum BlockKind: String, CaseIterable, Identifiable, Codable {
         case .divider: "minus"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .page: "doc.text"
+        case .graph: "point.topleft.down.to.point.bottomright.curvepath"
         case .equation: "function"
         case .table: "tablecells"
         case .image: "photo"
@@ -683,6 +688,7 @@ enum BlockKind: String, CaseIterable, Identifiable, Codable {
         case .divider: ["divider", "divisore", "separatore", "hr", "linea"]
         case .code: ["code", "codice", "snippet"]
         case .page: ["page", "pagina", "sottopagina"]
+        case .graph: ["grafico", "funzione", "funzioni", "plot", "graph", "curva", "matematica", "integrale", "limite", "sommatoria", "math"]
         case .equation: ["math", "latex", "equazione", "equation", "tex", "formula", "blocco"]
         case .table: ["table", "tabella", "griglia", "grid", "simple"]
         case .image: ["image", "immagine", "foto", "picture", "img"]
@@ -725,7 +731,7 @@ enum BlockKind: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    var isTextual: Bool { ![.divider, .page, .equation, .inlineEquation, .table, .recording, .drawing, .linkToPage, .toc, .breadcrumb, .button, .synced, .linkedView, .columns2, .columns3].contains(self) && !isMedia && !isDatabase }
+    var isTextual: Bool { ![.divider, .page, .equation, .graph, .inlineEquation, .table, .recording, .drawing, .linkToPage, .toc, .breadcrumb, .button, .synced, .linkedView, .columns2, .columns3].contains(self) && !isMedia && !isDatabase }
 
     var isDatabase: Bool {
         [.database, .databaseFull, .boardView, .galleryView, .listView, .calendarView, .timelineView, .chartView].contains(self)
@@ -767,7 +773,7 @@ enum BlockKind: String, CaseIterable, Identifiable, Codable {
 
     /// Ordine delle voci nel menu "/" e "Trasforma in".
     static var menuOrder: [BlockKind] {
-        [.text, .heading1, .heading2, .heading3, .todo, .bullet, .numbered, .toggle, .page, .callout, .quote, .divider, .table, .code, .equation, .inlineEquation, .image, .video, .audio, .recording, .file, .pdf, .bookmark, .embed, .linkToPage, .toc, .breadcrumb, .columns2, .columns3, .database, .databaseFull, .boardView, .galleryView, .listView, .calendarView, .timelineView, .chartView]
+        [.text, .heading1, .heading2, .heading3, .todo, .bullet, .numbered, .toggle, .page, .callout, .quote, .divider, .table, .code, .equation, .graph, .inlineEquation, .image, .video, .audio, .recording, .file, .pdf, .bookmark, .embed, .linkToPage, .toc, .breadcrumb, .columns2, .columns3, .database, .databaseFull, .boardView, .galleryView, .listView, .calendarView, .timelineView, .chartView]
     }
 
     /// Sezioni del menu "/" nell'ordine di Notion.
@@ -776,13 +782,13 @@ enum BlockKind: String, CaseIterable, Identifiable, Codable {
             ("Blocchi di base", [.text, .page, .todo, .heading1, .heading2, .heading3, .table, .bullet, .numbered, .toggle, .quote, .divider, .linkToPage, .callout, .recording, .drawing]),
             ("Media", [.image, .video, .audio, .map, .code, .file, .pdf]),
             ("Database", [.boardView, .galleryView, .listView, .calendarView, .timelineView, .chartView, .database, .databaseFull, .linkedView]),
-            ("Blocchi avanzati", [.toc, .equation, .breadcrumb, .button, .synced, .columns2, .columns3]),
+            ("Blocchi avanzati", [.toc, .equation, .graph, .breadcrumb, .button, .synced, .columns2, .columns3]),
             ("Inline", [.inlineEquation]),
             ("Incorporamenti", [.bookmark, .embed]),
         ]
     }
 
     static var turnIntoOptions: [BlockKind] {
-        [.text, .heading1, .heading2, .heading3, .todo, .bullet, .numbered, .toggle, .callout, .quote, .code, .equation]
+        [.text, .heading1, .heading2, .heading3, .todo, .bullet, .numbered, .toggle, .callout, .quote, .code, .equation, .graph]
     }
 }

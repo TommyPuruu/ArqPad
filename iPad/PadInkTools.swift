@@ -6,9 +6,9 @@ import UIKit.UIGestureRecognizerSubclass
 // - la penna scrive appena tocca la pagina, il dito scorre e scrive il testo;
 // - uno scarabocchio veloce sopra dei tratti li cancella appena si alza la penna;
 // - tocco con due dita annulla, con tre dita ripete;
-// - la palette di Apple con solo gli strumenti per gli appunti.
+// - la barra della penna (PadPenBar) con solo gli strumenti scelti.
 
-/// Uno strumento della tavolozza di Apple, come lo si sceglie in "Personalizza strumenti".
+/// Uno strumento della barra della penna, come lo si sceglie in "Personalizza strumenti".
 struct PadPenTool: Codable, Identifiable, Hashable {
     var id: String
     /// pen, pencil, marker, monoline, fountainPen, watercolor, crayon, reed, eraser, lasso, ruler
@@ -43,10 +43,15 @@ struct PadPenTool: Codable, Identifiable, Hashable {
 
     var symbol: String {
         switch kind {
-        case "pen", "monoline", "fountainPen", "reed": "pencil.tip"
-        case "pencil", "crayon": "pencil"
+        // Una sagoma diversa per ogni penna: due punte simili non si distinguevano.
+        case "pen": "pencil.and.scribble"
+        case "monoline": "pencil.line"
+        case "fountainPen": "pencil.tip"
+        case "reed": "scribble.variable"
+        case "pencil": "pencil"
+        case "crayon": "scribble"
         case "marker", "markerFlat": "highlighter"
-        case "watercolor": "paintbrush"
+        case "watercolor": "paintbrush.pointed"
         case "eraser": "eraser"
         case "lasso": "lasso"
         default: "ruler"
@@ -83,15 +88,13 @@ struct PadPenTool: Codable, Identifiable, Hashable {
     ]
 }
 
-/// Strumenti della tavolozza scelti in "Personalizza strumenti": quali, in che ordine, con che colore.
+/// Strumenti della barra della penna scelti in "Personalizza strumenti": quali, in che ordine, con che colore.
 @Observable
 final class PadPenSettings {
     static let shared = PadPenSettings()
     private static let key = "penTools"
 
     var tools: [PadPenTool] { didSet { save() } }
-    /// Cresce a ogni modifica: le tele aperte rifanno la tavolozza.
-    private(set) var version = 0
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: Self.key),
@@ -109,8 +112,8 @@ final class PadPenSettings {
     }
 
     private func save() {
-        version += 1
         if let data = try? JSONEncoder().encode(tools) { UserDefaults.standard.set(data, forKey: Self.key) }
+        PadPen.shared.settingsChanged()
     }
 
     func reset() { tools = PadPenTool.defaults }
@@ -118,41 +121,11 @@ final class PadPenSettings {
     /// Apre il foglio "Strumenti penna" (lo collega PadStore).
     var requestSheet: (() -> Void)?
 
+    func remove(_ id: String) { tools = tools.filter { $0.id != id } }
+
     func addPen() {
         tools.insert(PadPenTool(id: "extra-" + UUID().uuidString, kind: "pen", color: "1E6BF2", extra: true),
                      at: tools.firstIndex { !$0.isInk } ?? tools.count)
-    }
-}
-
-/// La tavolozza originale di Apple con gli strumenti scelti. Ricorda da sola l'ultimo strumento e colore.
-enum PadToolPicker {
-    /// Lo strumento scelto è un evidenziatore a punta dritta?
-    static func isFlatMarker(_ identifier: String?) -> Bool {
-        guard let parts = identifier?.split(separator: "."), parts.count >= 2, parts[0] == "arqpad" else { return false }
-        return PadPenSettings.shared.tools.contains { $0.kind == "markerFlat" && $0.id == parts[1] }
-    }
-
-    static func make() -> PKToolPicker {
-        var items: [PKToolPickerItem] = []
-        for tool in PadPenSettings.shared.tools where tool.enabled {
-            if let type = tool.inkType {
-                let color = UIColor(hex: tool.color ?? "000000")
-                // L'identificatore cambia con il colore: così un colore nuovo scelto qui si vede subito.
-                items.append(PKToolPickerInkingItem(type: type, color: color, width: type.defaultWidth,
-                                                    identifier: "arqpad.\(tool.id).\(tool.color ?? "")"))
-            } else if tool.kind == "eraser" {
-                items.append(PKToolPickerEraserItem(type: .vector))
-            } else if tool.kind == "lasso" {
-                items.append(PKToolPickerLassoItem())
-            } else if tool.kind == "ruler" {
-                items.append(PKToolPickerRulerItem())
-            }
-        }
-        if items.isEmpty { items = [PKToolPickerInkingItem(type: .pen)] }
-        let picker = PKToolPicker(toolItems: items)
-        picker.showsDrawingPolicyControls = false
-        picker.stateAutosaveName = "ArqpadPenna"
-        return picker
     }
 }
 
@@ -173,73 +146,108 @@ extension UIColor {
 /// Menu "…" → Personalizza strumenti penna: quali strumenti, in che ordine e con che colore partono.
 struct PadPenSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Bindable private var settings = PadPenSettings.shared
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    ForEach($settings.tools) { $tool in
-                        HStack(spacing: 12) {
-                            Image(systemName: tool.symbol)
-                                .foregroundStyle(tool.color.map { $0 == "000000" ? Color.primary : Color(UIColor(hex: $0)) } ?? .secondary)
-                                .frame(width: 26)
-                            if tool.extra {
-                                Picker("Tipo", selection: $tool.kind) {
-                                    ForEach(PadPenTool.inkKinds, id: \.self) { Text(PadPenTool.title($0)).tag($0) }
-                                }
-                                .labelsHidden()
-                                .fixedSize()
-                            } else {
-                                Text(tool.title)
+            PadPenSettingsList()
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { PadDoneButton { dismiss() } }
+                }
+        }
+    }
+}
+
+/// Il contenuto, nel suo foglio o dentro le Impostazioni.
+struct PadPenSettingsList: View {
+    @Bindable private var settings = PadPenSettings.shared
+
+    var body: some View {
+        List {
+            Section {
+                ForEach($settings.tools) { $tool in
+                    HStack(spacing: 12) {
+                        // Spento si vede appena: non è nella barra.
+                        PadInkSample(tool: tool).opacity(tool.enabled ? 1 : 0.35)
+                        if tool.extra {
+                            Picker("Tipo", selection: $tool.kind) {
+                                ForEach(PadPenTool.inkKinds, id: \.self) { Text(PadPenTool.title($0)).tag($0) }
                             }
-                            Spacer()
-                            if tool.isInk {
-                                ColorPicker("Colore", selection: Binding(
-                                    get: { Color(UIColor(hex: tool.color ?? "000000")) },
-                                    set: { tool.color = UIColor($0).hexString }
-                                ), supportsOpacity: false)
-                                .labelsHidden()
-                            }
-                            if tool.extra {
-                                Button(role: .destructive) { settings.tools.removeAll { $0.id == tool.id } } label: {
-                                    Image(systemName: "minus.circle.fill").foregroundStyle(.red)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Togli questa penna")
-                            } else {
-                                Toggle(tool.title, isOn: $tool.enabled).labelsHidden()
-                            }
+                            .labelsHidden()
+                            .fixedSize()
+                            .tint(.primary)
+                            .padding(.leading, -12)
+                        } else {
+                            Text(tool.title).foregroundStyle(tool.enabled ? .primary : .secondary)
                         }
-                        .frame(minHeight: 44)
+                        Spacer()
+                        if tool.isInk {
+                            ColorPicker("Colore", selection: Binding(
+                                get: { Color(UIColor(hex: tool.color ?? "000000")) },
+                                set: { tool.color = UIColor($0).hexString }
+                            ), supportsOpacity: false)
+                            .labelsHidden()
+                        }
+                        if tool.extra {
+                            // L'id si legge prima: leggerlo dalla riga mentre l'elenco cambia chiudeva l'app.
+                            let id = tool.id
+                            Button(role: .destructive) { settings.remove(id) } label: {
+                                Image(systemName: "trash").foregroundStyle(.red)
+                                    .frame(width: 63, height: 44).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Togli questa penna")
+                        } else {
+                            Toggle(tool.title, isOn: $tool.enabled).labelsHidden()
+                        }
                     }
-                    .onMove { settings.tools.move(fromOffsets: $0, toOffset: $1) }
-                } header: {
-                    Text("Strumenti nella tavolozza")
-                } footer: {
-                    Text("Il colore è quello con cui parte lo strumento: nella tavolozza puoi sempre cambiarlo. Trascina per cambiare l'ordine.")
+                    .frame(minHeight: 44)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 }
-                Section {
-                    Button { settings.addPen() } label: { Label("Aggiungi una penna", systemImage: "plus.circle") }
-                } footer: {
-                    Text("Una penna in più con il suo colore, sempre pronta nella tavolozza (per esempio una penna nera, una blu e una rossa).")
-                }
-                Section {
-                    Button("Ripristina gli strumenti predefiniti", role: .destructive) { settings.reset() }
-                }
+                .onMove { settings.tools.move(fromOffsets: $0, toOffset: $1) }
+            } header: {
+                Text("Strumenti nella barra della penna")
+            } footer: {
+                Text("Il colore è quello con cui parte lo strumento: nella barra puoi sempre cambiarlo. Trascina per cambiare l'ordine.")
             }
-            .environment(\.editMode, .constant(.active))
-            .navigationTitle("Strumenti penna")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Fatto") { dismiss() } }
+            Section {
+                Button { settings.addPen() } label: { Label("Aggiungi una penna", systemImage: "plus") }
+            } footer: {
+                Text("Una penna in più con il suo colore, sempre pronta nella barra (per esempio una penna nera, una blu e una rossa).")
+            }
+            Section {
+                Button("Ripristina gli strumenti predefiniti", role: .destructive) { settings.reset() }
             }
         }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("Strumenti penna")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Evidenziatore e tratteggio sono due passi (il tratto e la sua sistemazione): si ripetono insieme, anche dal pulsante della tavolozza.
+nonisolated final class PadInkUndoManager: UndoManager, @unchecked Sendable {
+    static let arrange = "Tratto"
+    /// Appena ripetuto qualcosa: il cambio che arriva non è un tratto nuovo della penna.
+    private(set) var justRedone = false
+
+    override func redo() {
+        justRedone = true
+        super.redo()
+        DispatchQueue.main.async { self.finishRedo() }
+    }
+
+    private func finishRedo() {
+        if canRedo, redoActionName == Self.arrange { super.redo() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.justRedone = false }
     }
 }
 
 /// Tela che sa riconoscere la penna e lo scarabocchio per cancellare.
 final class PadInkCanvasView: PKCanvasView {
+    /// Il foglio non riceve testo: senza questa vista vuota, aprire un menu mentre si scrive faceva comparire la tastiera.
+    private let noKeyboard = UIView()
+    override var inputView: UIView? { noKeyboard }
+
     /// Fuori dalla modalità penna i tocchi del dito passano al testo sotto; la penna scrive sempre.
     var fingerPassesThrough = true
     /// Tela infinita: riceve anche le dita (scorrono; la penna scrive).
@@ -251,20 +259,9 @@ final class PadInkCanvasView: PKCanvasView {
 
     /// Cronologia di annullamento di questa tela soltanto: quella comune della finestra teneva i tratti di tele
     /// già chiuse (altre pagine, o prima di uno spostamento dell'inchiostro) e annullarli faceva chiudere l'app.
-    private let ownUndoManager = UndoManager()
-    /// Appena ripetuto qualcosa: il cambio che arriva non è un tratto nuovo della penna.
-    private var redoing = false
+    private let ownUndoManager = PadInkUndoManager()
 
-    func redo() {
-        guard ownUndoManager.canRedo else { return }
-        redoing = true
-        ownUndoManager.redo()
-        // L'evidenziatore sono due passi (il tratto e il suo posto sotto la penna): si ripetono insieme.
-        DispatchQueue.main.async { [self] in
-            if ownUndoManager.canRedo, ownUndoManager.redoActionName == Self.markerUndoName { ownUndoManager.redo() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in redoing = false }
-        }
-    }
+    func redo() { if ownUndoManager.canRedo { ownUndoManager.redo() } }
     override var undoManager: UndoManager? { ownUndoManager }
 
     /// Lo zoom lo decide la pagina: il pizzico proprio della tela (che ingrandiva solo l'inchiostro) non parte mai.
@@ -280,7 +277,7 @@ final class PadInkCanvasView: PKCanvasView {
             onPencilTouch?()
             return hit
         }
-        if takesFingers { return hit }
+        if takesFingers { quietTaps(); return hit }
         #if targetEnvironment(simulator)
         // Nel simulatore non c'è la penna: in modalità penna disegna anche il puntatore.
         return fingerPassesThrough ? nil : hit
@@ -292,97 +289,129 @@ final class PadInkCanvasView: PKCanvasView {
         #endif
     }
 
+    /// PencilKit apre il suo menu (Incolla, Seleziona tutto) a ogni tocco del dito, anche casuale. Resta solo quando serve:
+    /// con il lazo o con dei tratti già selezionati.
+    private func quietTaps() {
+        var wanted = tool is PKLassoTool
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-tocchi-pencilkit") { return }
+        #endif
+        if #available(iOS 27, *), !selection.isEmpty { wanted = true }
+        func visit(_ view: UIView) {
+            for case let tap as UITapGestureRecognizer in view.gestureRecognizers ?? [] where tap.isEnabled != wanted { tap.isEnabled = wanted }
+            view.subviews.forEach(visit)
+        }
+        subviews.forEach(visit)
+    }
+
     func resetStrokeCount() { strokeCount = drawing.strokes.count }
 
     // MARK: Cerchia e tocca per selezionare (come GoodNotes)
 
-    /// Tavolozza collegata: per passare al lazo quando si seleziona e tornare poi allo strumento di prima.
-    weak var toolPicker: PKToolPicker?
+    /// Modalità penna accesa su questa tela: il righello si vede solo allora.
+    var penActive = false {
+        didSet {
+            guard penActive != oldValue else { return }
+            if penActive { PadPen.shared.active = self }
+            PadPen.shared.apply(to: self)
+        }
+    }
+    /// La linea tratteggiata mentre la si scrive.
+    let live = PadDashLive()
+    /// Come deve diventare il prossimo tratto quando la penna si alza (nil: resta com'è).
+    var pendingInk: (ink: PKInk, dash: BoardDash, width: Double)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, live.view == nil else { return }
+        addGestureRecognizer(live)
+        PadPencilTap.shared.install(on: self)
+        PadPen.shared.attach(self)
+    }
+
     private var toolBeforeSelection: String?
     private var switchingToLasso = false
 
+    /// I tratti selezionati con il lazo, come punti (senza evidenziatore).
+    private var selectedPoints: [[CGPoint]] {
+        guard #available(iOS 27, *), !selection.isEmpty else { return [] }
+        return drawing.strokes.filter { selection.contains($0.id) && $0.ink.inkType != .marker }.map { InkPath.points($0) }
+    }
+
+    /// La selezione è cambiata: PencilKit avvisa solo quando la cambia chi scrive, non quando la imposta l'app.
+    var onSelection: (([[CGPoint]]) -> Void)?
+
     /// Selezione finita (tocco fuori): si torna allo strumento con cui si scriveva.
     func selectionDidChange() {
+        onSelection?(selectedPoints)
         guard #available(iOS 27, *), !switchingToLasso, selection.isEmpty, let previous = toolBeforeSelection else { return }
         toolBeforeSelection = nil
-        toolPicker?.selectedToolItemIdentifier = previous
+        PadPen.shared.select(previous)
     }
 
-    /// Cerchio appena disegnato attorno ad altri tratti: un tocco dentro (penna o dito) li seleziona.
-    private var loop: (polygon: [CGPoint], inside: [Int], date: Date)?
+    /// Cerchio appena disegnato attorno ad altri tratti: tenendo premuto sul suo bordo, subito dopo, si selezionano.
+    private var loop: (polygon: [CGPoint], inside: [UUID], circle: UUID, date: Date)?
+    /// Quanto si può aspettare tra la fine del cerchio e la pressione sul bordo.
+    static let loopTime: TimeInterval = 3
 
-    var hasLoopCandidate: Bool {
-        guard let loop else { return false }
-        return Date().timeIntervalSince(loop.date) < 6
-    }
+    // MARK: Cerchia, poi tieni premuto sul bordo
 
-    /// Punto toccato nelle misure del disegno (la tela può essere ingrandita).
-    func drawingPoint(_ gesture: UIGestureRecognizer) -> CGPoint {
-        let point = gesture.location(in: self)
-        return CGPoint(x: point.x / zoomScale, y: point.y / zoomScale)
-    }
-
-    func loopContains(_ point: CGPoint) -> Bool {
-        guard hasLoopCandidate, let loop else { return false }
-        return PadScribble.contains(loop.polygon, point)
-    }
-
-    /// Tocco con il dito dentro il cerchio.
-    @discardableResult
-    func selectLoop(at point: CGPoint) -> Bool {
-        guard loopContains(point) else { return false }
-        selectInsideLoop(removingDot: false)
+    /// Penna (o dito) ferma sullo schermo, in coordinate del disegno. Il cerchio da solo non seleziona niente: resta un disegno.
+    /// Seleziona solo chi, subito dopo averlo finito, tiene premuto sulla sua linea.
+    /// Restituisce vero se ha selezionato qualcosa (il tratto in corso non va tenuto).
+    func selectHolding(path: [CGPoint], since start: Date) -> Bool {
+        guard let point = path.last else { return false }
+        let scale = max(zoomScale, 0.1)
+        // Ferma dall'inizio: se si è mossa sta scrivendo.
+        guard path.allSatisfy({ hypot($0.x - point.x, $0.y - point.y) * scale < 12 }) else { return false }
+        // Ferma su un "=": si legge la formula.
+        if let onEquals, let found = InkEquals.find(in: drawing, at: point, reach: 14 / scale, scale: scale) {
+            equalsDate = Date()
+            cancelStroke()
+            onEquals(found)
+            return true
+        }
+        guard #available(iOS 27, *), let loop, start.timeIntervalSince(loop.date) < Self.loopTime else { return false }
+        guard loop.polygon.contains(where: { hypot($0.x - point.x, $0.y - point.y) * scale < 22 }) else { return false }
+        cancelStroke()
+        select(loop.inside, removing: [loop.circle])
         return true
     }
 
-    private func selectInsideLoop(removingDot: Bool) {
-        guard #available(iOS 27, *), let loop else { return }
-        let strokes = drawing.strokes
-        let selected = loop.inside.compactMap { $0 < strokes.count ? strokes[$0].id : nil }
-        // Si tolgono il cerchio e il puntino del tocco con la penna: sono gli ultimi tratti (ogni altro tratto annulla il cerchio).
-        select(selected, removing: Set(strokes.suffix(removingDot ? 2 : 1).map(\.id)))
-    }
+    /// La penna ha premuto su un uguale scritto a mano.
+    var onEquals: ((InkEquals.Found) -> Void)?
+    private var equalsDate = Date.distantPast
+    var justFoundEquals: Bool { Date().timeIntervalSince(equalsDate) < 1 }
 
-    // MARK: Cerchia e tieni premuto
-
-    /// Penna (o dito) ferma sullo schermo, in coordinate del disegno. Due modi, come nelle app di appunti:
-    /// si cerchia e, senza staccare la penna, la si tiene ferma; oppure si tiene premuto su un cerchio già disegnato.
-    /// Restituisce vero se ha selezionato qualcosa (il tratto in corso non va tenuto).
-    func selectHolding(path: [CGPoint]) -> Bool {
-        guard #available(iOS 27, *), let point = path.last else { return false }
-        let strokes = drawing.strokes
-        let xs = path.map(\.x), ys = path.map(\.y)
-        let moved = max((xs.max() ?? 0) - (xs.min() ?? 0), (ys.max() ?? 0) - (ys.min() ?? 0)) * zoomScale > 20
-        if moved {
-            // Il cerchio appena fatto, con la penna ancora giù: non è ancora un tratto del disegno.
-            guard !(tool is PKLassoTool), !(tool is PKEraserTool), PadScribble.isClosedLoop(path) else { return false }
-            let inside = PadScribble.inside(path, strokes)
-            guard !inside.isEmpty else { return false }
-            cancelStroke()
-            select(inside.map { strokes[$0].id }, removing: [])
-            return true
+    /// Un puntino appena messo sopra un "=" non è scrittura: è la penna che lo tocca.
+    private func handleEqualsTap(_ last: PKStroke) -> Bool {
+        guard let onEquals, last.ink.inkType != .marker else { return false }
+        let scale = max(zoomScale, 0.1), box = InkStroke(InkPath.points(last, step: 3 / scale))?.box ?? .null
+        let size = max(box.width, box.height) * scale
+        // Una mano vera striscia sempre un po'. Fuori dall'uguale però solo un puntino conta: un trattino lì accanto è un meno.
+        guard !box.isNull, size < 10,
+              let found = InkEquals.find(in: drawing, at: CGPoint(x: box.midX, y: box.midY), reach: (size < 4 ? 16 : 2) / scale, scale: scale, skipping: true) else { return false }
+        equalsDate = Date()
+        strokeCount = drawing.strokes.count
+        loop = nil
+        pendingInk = nil
+        let date = last.path.creationDate
+        // Il puntino si toglie con "annulla", appena PencilKit ha chiuso il suo passo: la cronologia resta pulita.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            if drawing.strokes.last?.path.creationDate == date, ownUndoManager.canUndo { ownUndoManager.undo() }
+            if drawing.strokes.last?.path.creationDate == date { replaceDrawing(PKDrawing(strokes: drawing.strokes.dropLast())) }
+            onEquals(found)
         }
-        // Tenendo premuto sulla linea di un cerchio, o dentro l'ultimo cerchio disegnato.
-        let reach = 20 / max(zoomScale, 0.1)
-        for (index, stroke) in strokes.enumerated().reversed() {
-            guard stroke.ink.inkType != .marker, stroke.renderBounds.insetBy(dx: -reach, dy: -reach).contains(point) else { continue }
-            let pts = PadScribble.points(stroke)
-            guard PadScribble.isClosedLoop(pts) else { continue }
-            let onLine = pts.contains { hypot($0.x - point.x, $0.y - point.y) < reach }
-            guard onLine || (index == strokes.count - 1 && PadScribble.contains(pts, point)) else { continue }
-            let inside = PadScribble.inside(pts, strokes).filter { $0 != index }
-            guard !inside.isEmpty else { continue }
-            cancelStroke()
-            select(inside.map { strokes[$0].id }, removing: [stroke.id])
-            return true
-        }
-        return false
+        return true
     }
 
     /// Il tratto in corso si butta: la penna sta selezionando, non scrivendo.
     private func cancelStroke() {
         drawingGestureRecognizer.isEnabled = false
         drawingGestureRecognizer.isEnabled = true
+        live.drop()
+        live.clear()
         onStrokeCancelled?()
     }
     var onStrokeCancelled: (() -> Void)?
@@ -398,20 +427,27 @@ final class PadInkCanvasView: PKCanvasView {
         // Il riquadro di selezione di Apple (sposta, menu) compare con il lazo.
         // Cambiare strumento toglie la selezione: prima il lazo, poi (appena applicato) la selezione.
         switchingToLasso = true
-        if let picker = toolPicker, let lasso = picker.toolItems.first(where: { $0 is PKToolPickerLassoItem }) {
-            if toolBeforeSelection == nil { toolBeforeSelection = picker.selectedToolItemIdentifier }
-            picker.selectedToolItemIdentifier = lasso.identifier
-        }
+        if toolBeforeSelection == nil { toolBeforeSelection = PadPen.shared.selected }
+        PadPen.shared.select("lasso")
         tool = PKLassoTool()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self else { return }
             self.selection = Set(ids)
             self.switchingToLasso = false
+            self.onSelection?(self.selectedPoints)
             UISelectionFeedbackGenerator().selectionChanged()
             #if DEBUG
             PadInkLog.write("SELEZIONE \(self.selection.count) tratti=\(self.drawing.strokes.count) strumento=\(type(of: self.tool))")
             #endif
         }
+    }
+
+    /// Ridisegna tutto l'inchiostro: dentro un PDF, accendendo la penna, PencilKit lasciava vuota la pagina fino al tratto dopo.
+    func redrawAll() {
+        let all = drawing
+        guard !all.strokes.isEmpty else { return }
+        replaceDrawing(PKDrawing())
+        replaceDrawing(all)
     }
 
     /// Cambia il disegno da codice, senza che venga preso per un tratto nuovo.
@@ -422,42 +458,58 @@ final class PadInkCanvasView: PKCanvasView {
         strokeCount = new.strokes.count
     }
 
-    // MARK: Evidenziatore sotto i tratti
+    // MARK: Evidenziatore sotto i tratti, linee tratteggiate
 
     /// Esegue subito, o appena la penna si alza (mentre si scrive la tela non si tocca).
     var whenIdle: ((@escaping () -> Void) -> Void)?
-    private var newMarkers: [(index: Int, flat: Bool)] = []
-    private static let markerUndoName = "Evidenziatore"
+    /// Tratti da sistemare, riconosciuti dalla data: nel frattempo il loro posto può cambiare.
+    private var newMarkers: [(date: Date, flat: Bool, real: (ink: PKInk, dash: BoardDash, width: Double)?)] = []
 
-    private func arrangeMarkers() {
+    /// Sistema subito i tratti in attesa: prima di salvare, un tratteggio non deve restare invisibile.
+    func settle() {
         let pending = newMarkers
         newMarkers = []
         guard !pending.isEmpty else { return }
+        defer { live.clear() }
+
         let before = drawing
         var strokes = before.strokes
         var changed = false
-        for (index, flat) in pending where flat && index < strokes.count && strokes[index].ink.inkType == .marker {
-            strokes[index] = PadInkOrder.flattened(strokes[index])
-            changed = true
+        for (date, flat, real) in pending {
+            guard let index = strokes.lastIndex(where: { $0.path.creationDate == date }) else { continue }
+            if flat, strokes[index].ink.inkType == .marker { strokes[index] = PadInkOrder.flattened(strokes[index]); changed = true }
+            if let real { strokes[index] = PadDash.apply(real.dash, to: strokes[index], ink: real.ink, width: real.width); changed = true }
         }
         if let sorted = PadInkOrder.markersBelow(strokes) { strokes = sorted; changed = true }
         guard changed else { return }
-        replaceDrawing(PKDrawing(strokes: strokes))
-        guard let manager = undoManager else { return }
-        // Un solo "annulla" toglie l'evidenziatura: prima si torna al tratto di PencilKit, poi lo si annulla.
-        manager.registerUndo(withTarget: self) { canvas in
-            canvas.replaceDrawing(before)
-            DispatchQueue.main.async { if manager.canUndo { manager.undo() } }
-        }
-        manager.setActionName(Self.markerUndoName)
+        let after = PKDrawing(strokes: strokes)
+        replaceDrawing(after)
+        arrangeUndo(before, after)
     }
 
-    /// Da chiamare a ogni cambio del disegno: scarabocchio che cancella, cerchio che prepara la selezione,
-    /// tocco con la penna dentro il cerchio che seleziona.
+    /// Un solo "annulla" toglie tutto: prima si torna al tratto di PencilKit, poi si annulla anche quello.
+    private func arrangeUndo(_ before: PKDrawing, _ after: PKDrawing) {
+        let manager = ownUndoManager
+        manager.registerUndo(withTarget: self) { canvas in
+            canvas.replaceDrawing(before)
+            manager.registerUndo(withTarget: canvas) { canvas in
+                canvas.replaceDrawing(after)
+                canvas.arrangeUndo(before, after)
+            }
+            manager.setActionName(PadInkUndoManager.arrange)
+            // Se i due passi erano finiti nello stesso gruppo il tratto è già sparito: non se ne toglie un altro.
+            DispatchQueue.main.async { if manager.canUndo, canvas.drawing.strokes.count >= before.strokes.count { manager.undo() } }
+        }
+        manager.setActionName(PadInkUndoManager.arrange)
+    }
+
+    /// Da chiamare a ogni cambio del disegno: scarabocchio che cancella, cerchio che prepara la selezione.
     func handleDrawingChange() {
         guard !erasing else { return }
+        // Solo un tratto da sistemare tiene in vista la sua linea provvisoria.
+        defer { if newMarkers.isEmpty { live.clear() } }
         // "Ripeti" rimette il tratto di PencilKit: subito dopo si ripete anche la sistemazione dell'evidenziatore.
-        if let manager = undoManager, manager.isRedoing || redoing {
+        if ownUndoManager.isRedoing || ownUndoManager.justRedone {
             strokeCount = drawing.strokes.count
             return
         }
@@ -465,24 +517,23 @@ final class PadInkCanvasView: PKCanvasView {
             strokeCount = drawing.strokes.count
             return
         }
-        // Tocco con la penna dentro il cerchio: lascia un puntino, che diventa la selezione.
-        if hasLoopCandidate, PadScribble.isDot(last), loopContains(CGPoint(x: last.renderBounds.midX, y: last.renderBounds.midY)) {
-            selectInsideLoop(removingDot: true)
-            return
-        }
-        if handleScribbleErase(last) { return }
+        if handleEqualsTap(last) || handleScribbleErase(last) { return }
         loop = nil
         strokeCount = drawing.strokes.count
-        if last.ink.inkType == .marker {
-            newMarkers.append((strokeCount - 1, PadToolPicker.isFlatMarker(toolPicker?.selectedToolItemIdentifier)))
-            if let whenIdle { whenIdle { [weak self] in self?.arrangeMarkers() } } else { arrangeMarkers() }
-            return
+        if last.ink.inkType == .marker || pendingInk != nil {
+            newMarkers.append((last.path.creationDate, PadPen.shared.isFlatMarker, pendingInk))
+            // Un attimo dopo, così PencilKit ha chiuso il suo passo di "annulla" e questo resta separato.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                guard let self else { return }
+                if let whenIdle { whenIdle { [weak self] in self?.settle() } } else { settle() }
+            }
         }
+        if last.ink.inkType == .marker { return }
         if #available(iOS 27, *) {
             let polygon = PadScribble.points(last)
             if PadScribble.isClosedLoop(polygon) {
                 let inside = PadScribble.inside(polygon, drawing.strokes).filter { $0 != strokeCount - 1 }
-                if !inside.isEmpty { loop = (polygon, inside, Date()) }
+                if !inside.isEmpty { loop = (polygon, inside.map { drawing.strokes[$0].id }, last.id, Date()) }
             }
         }
     }
@@ -548,12 +599,6 @@ enum PadScribble {
         for i in 1..<pts.count { length += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) }
         // Almeno quattro andate e ritorni, e tanta strada in poco spazio.
         return reversals >= 4 && length > extent * 3.5
-    }
-
-    /// Un tocco della penna: un puntino minuscolo.
-    static func isDot(_ stroke: PKStroke) -> Bool {
-        let b = stroke.renderBounds
-        return max(b.width, b.height) < 10 + (stroke.path.first?.size.width ?? 0)
     }
 
     /// Cerchio (o forma chiusa) abbastanza grande da contenere qualcosa. A mano l'inizio e la fine non combaciano mai:
@@ -660,7 +705,8 @@ enum PadInkOrder {
 /// Penna (o dito) tenuta ferma: non ruba mai il tocco, avvisa soltanto.
 final class PadHoldRecognizer: UIGestureRecognizer {
     /// Punti toccati finora, nella vista del riconoscitore. Vero = fatto, non avvisare più per questo tocco.
-    var onHold: (([CGPoint]) -> Bool)?
+    var onHold: (([CGPoint], Date) -> Bool)?
+    private var began = Date()
     private var path: [CGPoint] = []
     private var anchor: CGPoint = .zero
     private var timer: Timer?
@@ -674,6 +720,7 @@ final class PadHoldRecognizer: UIGestureRecognizer {
         tracked = touch
         anchor = touch.location(in: nil)
         path = [touch.location(in: view)]
+        began = Date()
         restart()
     }
 
@@ -694,10 +741,10 @@ final class PadHoldRecognizer: UIGestureRecognizer {
 
     private func restart() {
         stop()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.path.isEmpty else { return }
-                if self.onHold?(self.path) == true { self.state = .failed }
+                if self.onHold?(self.path, self.began) == true { self.state = .failed }
             }
         }
     }
@@ -726,21 +773,16 @@ final class PadInkGestures: NSObject, UIGestureRecognizerDelegate {
             }
         }
         #endif
-        let select = UITapGestureRecognizer(target: self, action: #selector(selectTap(_:)))
-        select.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        select.delegate = self
-        view.addGestureRecognizer(select)
-        recognizers.append(select)
-        // Cerchiare e tenere premuto: con la penna sempre, con il dito solo mentre si scrive a mano.
+        // Tenere premuto sul bordo di un cerchio: con la penna sempre, con il dito solo mentre si scrive a mano.
         let hold = PadHoldRecognizer()
         hold.cancelsTouchesInView = false
         hold.delegate = self
-        hold.onHold = { [weak self, weak view] path in
+        hold.onHold = { [weak self, weak view] path, start in
             guard let self, let view, let canvas = self.canvas as? PadInkCanvasView, canvas.isUserInteractionEnabled else { return false }
             return canvas.selectHolding(path: path.map {
                 let p = view.convert($0, to: canvas)
                 return CGPoint(x: p.x / canvas.zoomScale, y: p.y / canvas.zoomScale)
-            })
+            }, since: start)
         }
         view.addGestureRecognizer(hold)
         recognizers.append(hold)
@@ -766,17 +808,7 @@ final class PadInkGestures: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard isEnabled, !isPaused else { return false }
-        if let tap = gestureRecognizer as? UITapGestureRecognizer, tap.numberOfTouchesRequired == 1 {
-            // Un dito solo conta solo dentro un cerchio appena disegnato.
-            guard let canvas = canvas as? PadInkCanvasView else { return false }
-            return canvas.loopContains(canvas.drawingPoint(tap))
-        }
         return true
-    }
-
-    @objc private func selectTap(_ tap: UITapGestureRecognizer) {
-        guard let canvas = canvas as? PadInkCanvasView else { return }
-        canvas.selectLoop(at: canvas.drawingPoint(tap))
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }

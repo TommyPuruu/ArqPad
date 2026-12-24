@@ -12,6 +12,7 @@ struct TutorPanel: View {
     @AppStorage("tutorAgent") private var agent = TutorAgent.claude.rawValue
     @AppStorage("tutorModel") private var model = TutorModel.standard.rawValue
     @AppStorage("tutorEffort") private var effort = TutorEffort.standard.rawValue
+    @AppStorage("tutorMethod") private var method = TutorMethod.explain.rawValue
     @FocusState private var inputFocused: Bool
     @State private var pickingPage = false
 
@@ -52,23 +53,28 @@ struct TutorPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 16) {
                         if tutor.messages.isEmpty { welcome }
                         ForEach(tutor.messages) { message in
                             TutorBubble(message: message, running: tutor.isRunning && message.id == tutor.messages.last?.id)
                                 .id(message.id)
                         }
+                        if tutor.hasAnswer { TutorFollowUps(tutor: tutor) }
                         Color.clear.frame(height: 1).id("end")
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 12)
+                    .padding(.horizontal, 18).padding(.top, 6).padding(.bottom, 12)
                 }
                 .onChange(of: tutor.messages.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: lastTextLength) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onAppear { proxy.scrollTo("end", anchor: .bottom) }
             }
+            // I link alle fonti aprono la pagina qui, senza passare dal sistema.
+            .environment(\.openURL, OpenURLAction { url in
+                guard url.scheme == "quaderno" else { return .systemAction }
+                return workspace.handle(url: url) ? .handled : .discarded
+            })
             if let problem = tutor.setupProblem { setupCard(problem) }
             input
         }
@@ -94,17 +100,18 @@ struct TutorPanel: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            // Immagine del profilo: il simbolo dell'intelligenza artificiale scelta.
-            AgentAvatar(agent: TutorAgent(rawValue: agent) ?? .claude)
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Tutor").font(.system(size: 13, weight: .semibold))
-                Text(scopeTitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Tutor").font(Look.section)
+                Text(method.isEmpty ? scopeTitle : "\(scopeTitle) · \(TutorMethod(rawValue: method)?.name ?? "")").font(Look.detail).foregroundStyle(.secondary).lineLimit(1)
             }
             .layoutPriority(1)
             Spacer(minLength: 4)
             NativeMenuButton {
                 let claude = agent == TutorAgent.claude.rawValue
                 return [
+                    .submenu("Metodo", symbol: "graduationcap", TutorMethod.allCases.map { m in
+                        .item("\(m.name) — \(m.detail)", checked: method == m.rawValue) { method = m.rawValue }
+                    }),
                     .submenu("Agente", symbol: "person.crop.circle", TutorAgent.allCases.map { a in
                         a.available ? .item(a.name, checked: agent == a.rawValue) { agent = a.rawValue } : .note("\(a.name) (presto)")
                     }),
@@ -116,19 +123,21 @@ struct TutorPanel: View {
                     }),
                 ]
             } label: {
-                HStack(spacing: 4) {
-                    Text(modelSummary).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    // Il simbolo dice già quale intelligenza artificiale risponde.
+                    AgentAvatar(agent: TutorAgent(rawValue: agent) ?? .claude, size: 18)
+                    Text(modelSummary).font(Look.detail).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
-                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(height: Look.target).contentShape(.rect)
             }
-            .buttonStyle(.glass).buttonBorderShape(.capsule).tint(nil).controlSize(.small)
+            .buttonStyle(.plain)
             .fixedSize()
-            .help("Agente, modello e quanto ragiona prima di rispondere")
+            .help("Metodo, agente, modello e quanto ragiona prima di rispondere")
         }
         .foregroundStyle(.primary)
-        .padding(.horizontal, 12)
-        .frame(height: 46)
+        .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 10)
     }
 
     private var modelSummary: String {
@@ -146,20 +155,27 @@ struct TutorPanel: View {
     }
 
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             Text(welcomeText)
-                .font(.system(size: 13)).foregroundStyle(.secondary)
+                .font(Look.body).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 12)
             ForEach(suggestions, id: \.1) { symbol, text in
                 Button { tutor.send(text) } label: {
-                    Label(text, systemImage: symbol)
+                    HStack(spacing: 10) {
+                        Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 22)
+                        Text(text).multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .font(Look.body)
+                    .padding(.vertical, 8).frame(minHeight: 38)
+                    .contentShape(.rect)
+                    .rowHover()
                 }
-                .buttonStyle(.glass).buttonBorderShape(.capsule).tint(nil).controlSize(.small)
                 .buttonStyle(.plain)
             }
-            Text("Scrivi /help per vedere i comandi.").font(.system(size: 11)).foregroundStyle(.tertiary)
+            Text("Scrivi /help per vedere i comandi.").font(Look.detail).foregroundStyle(.tertiary).padding(.top, 12)
         }
-        .padding(.top, 2)
     }
 
     private func setupCard(_ problem: String) -> some View {
@@ -176,9 +192,9 @@ struct TutorPanel: View {
                 Text(problem).font(.system(size: 12)).textSelection(.enabled)
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.quaternary.opacity(0.5)))
-        .padding(.horizontal, 12).padding(.bottom, 6)
+        .padding(14)
+        .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 14).padding(.bottom, 6)
     }
 
     // MARK: Scrittura
@@ -197,41 +213,42 @@ struct TutorPanel: View {
     private var input: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !commandMatches.isEmpty { commandList }
-            if !tutor.attachments.isEmpty { attachmentStrip }
-            HStack(alignment: .bottom, spacing: 8) {
-                attachMenu
+            VStack(alignment: .leading, spacing: 4) {
+                if !tutor.attachments.isEmpty { attachmentStrip }
                 HStack(alignment: .bottom, spacing: 4) {
+                    attachMenu
                     TextField("Messaggio", text: $tutor.draft, axis: .vertical)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13))
+                        .font(Look.body)
                         .lineLimit(1...8)
                         .focused($inputFocused)
                         .onSubmit(send)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                     if tutor.isRunning {
-                        Button { tutor.stop() } label: {
-                            Image(systemName: "stop.circle.fill").font(.system(size: 20)).foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain).help("Ferma")
-                        .padding(.bottom, 3)
+                        Button { tutor.stop() } label: { roundIcon("stop.fill", filled: true) }
+                            .buttonStyle(.plain).help("Ferma").accessibilityLabel("Ferma")
                     } else {
-                        Button(action: send) {
-                            Image(systemName: "arrow.up.circle.fill").font(.system(size: 20))
-                                .foregroundStyle(canSend ? TutorBubble.sent : Color.secondary.opacity(0.35))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canSend)
-                        .help("Invia (Invio)")
-                        .padding(.bottom, 3)
+                        Button(action: send) { roundIcon("arrow.up", filled: canSend) }
+                            .buttonStyle(.plain)
+                            .disabled(!canSend)
+                            .help("Invia (Invio)").accessibilityLabel("Invia")
                     }
                 }
-                .padding(.leading, 11).padding(.trailing, 4)
-                .frame(minHeight: 28)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
+            .padding(6)
+            .glassEffect(.regular, in: .rect(cornerRadius: 20, style: .continuous))
         }
-        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 12)
+        .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 14)
         .onAppear { inputFocused = true }
+    }
+
+    private func roundIcon(_ symbol: String, filled: Bool) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(filled ? AnyShapeStyle(Look.onAccent) : AnyShapeStyle(.tertiary))
+            .frame(width: Look.target, height: Look.target)
+            .background(filled ? AnyShapeStyle(Look.accent) : AnyShapeStyle(Color.primary.opacity(0.07)), in: .circle)
+            .contentShape(.circle)
     }
 
     private var attachMenu: some View {
@@ -251,11 +268,11 @@ struct TutorPanel: View {
             ]
             return entries
         } label: {
-            Image(systemName: "plus").frame(width: 14, height: 14)
+            Image(systemName: "plus").font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
+                .frame(width: Look.target, height: Look.target).contentShape(.rect)
         }
-        .buttonStyle(.glass).buttonBorderShape(.circle).tint(nil).fixedSize()
-        .padding(.bottom, 1)
-        .help("Allega pagine, righe, blocchi o file")
+        .buttonStyle(.plain).fixedSize()
+        .help("Allega pagine, righe, blocchi o file").accessibilityLabel("Allega")
     }
 
     private var attachmentStrip: some View {
@@ -263,21 +280,21 @@ struct TutorPanel: View {
             HStack(spacing: 6) {
                 ForEach(tutor.attachments) { attachment in
                     HStack(spacing: 4) {
-                        Image(systemName: attachment.symbol).font(.system(size: 10))
-                        Text(attachment.title).font(.system(size: 11)).lineLimit(1).frame(maxWidth: 160)
+                        Image(systemName: attachment.symbol).font(.system(size: 11))
+                        Text(attachment.title).font(.system(size: 12)).lineLimit(1).frame(maxWidth: 160)
                         Button { tutor.attachments.removeAll { $0.id == attachment.id } } label: {
                             Image(systemName: "xmark.circle.fill").font(.system(size: 11))
                         }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .help("Togli l'allegato")
                     }
-                    .padding(.leading, 8).padding(.trailing, 5).frame(height: 22)
-                    .background(Capsule().fill(.quaternary))
+                    .padding(.leading, 9).padding(.trailing, 6).frame(height: 26)
+                    .background(Color.primary.opacity(0.07), in: .capsule)
                 }
             }
         }
         .scrollIndicators(.never)
-        .padding(.leading, 34)
+        .clipShape(.rect(cornerRadius: 14, style: .continuous))
     }
 
     private var commandList: some View {
@@ -289,37 +306,35 @@ struct TutorPanel: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: command.symbol).frame(width: 16).foregroundStyle(.secondary)
-                        Text("/" + command.rawValue).font(.system(size: 12, weight: .semibold))
-                        Text(command.detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text("/" + command.rawValue).font(Look.detail.weight(.semibold))
+                        Text(command.detail).font(Look.detail).lineLimit(1).foregroundStyle(.secondary)
                         Spacer()
                     }
-                    .padding(.horizontal, 10).frame(height: 26)
+                    .padding(.horizontal, 12).frame(height: 30)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.regularMaterial))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
-        .padding(.leading, 34)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16, style: .continuous))
     }
 
     private func attachFile() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        let common: [UTType] = [.pdf, .plainText, .text, .rtf, .rtfd, .html, .commaSeparatedText]
-        let others: [UTType] = ["md", "markdown", "docx", "doc", "odt", "tex"].compactMap { UTType(filenameExtension: $0) }
+        let common: [UTType] = [.pdf, .plainText, .text, .rtf, .html, .commaSeparatedText, .image]
+        let others: [UTType] = ["md", "markdown", "docx", "doc", "odt", "tex", "pptx", "xlsx"].compactMap { UTType(filenameExtension: $0) }
         panel.allowedContentTypes = common + others
         panel.prompt = "Allega"
-        panel.message = "Scegli i file da allegare: PDF, testo, Markdown, Word o RTF"
+        panel.message = "Scegli i file da allegare: PDF, immagini, Word, PowerPoint, Excel o testo"
         guard panel.runModal() == .OK else { return }
         var unreadable: [String] = []
         for url in panel.urls {
             if let attachment = TutorAttachment.file(at: url) { tutor.attach(attachment) } else { unreadable.append(url.lastPathComponent) }
         }
-        if !unreadable.isEmpty { workspace.showToast("Non riesco a leggere il testo di \(unreadable.joined(separator: ", "))") }
+        if !unreadable.isEmpty { workspace.showToast("Non so leggere \(unreadable.joined(separator: ", "))") }
         inputFocused = true
     }
 
@@ -377,104 +392,52 @@ private struct PageAttachPicker: View {
     }
 }
 
-/// Fumetti come in Messaggi: i tuoi a destra in blu, quelli del tutor a sinistra in grigio.
+/// Le tue domande in un riquadro discreto a destra; le risposte come testo, larghe quanto il pannello.
 private struct TutorBubble: View {
     let message: TutorMessage
     let running: Bool
 
-    static let sent = Color(nsColor: .systemBlue)
-    static let received = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.23, green: 0.23, blue: 0.24, alpha: 1)
-            : NSColor(srgbRed: 0.91, green: 0.91, blue: 0.92, alpha: 1)
-    })
-
     var body: some View {
         if message.role == .user {
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: 6) {
                 if let attachments = message.attachments, !attachments.isEmpty {
                     ForEach(attachments) { attachment in
                         Label(attachment.title, systemImage: attachment.symbol)
-                            .font(.system(size: 11)).lineLimit(1)
+                            .font(Look.detail).lineLimit(1)
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 9).frame(height: 22)
-                            .background(Capsule().strokeBorder(Color(nsColor: .separatorColor)))
                     }
                 }
                 let text = message.parts.compactMap { if case .text(_, let t) = $0 { t } else { nil } }.joined()
                 if !text.isEmpty {
                     Text(text)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white)
+                        .font(Look.body)
                         .textSelection(.enabled)
-                        .padding(.leading, 12).padding(.trailing, 12 + MessageBubble.tail).padding(.vertical, 7)
-                        .background(MessageBubble(fromMe: true).fill(Self.sent))
+                        .padding(.horizontal, 13).padding(.vertical, 9)
+                        .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 16, style: .continuous))
                 }
             }
-            .padding(.leading, 40)
+            .padding(.leading, 36)
             .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(message.parts) { part in
                     switch part {
                     case .tool(_, let label):
                         Label(label, systemImage: "doc.text.magnifyingglass")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                            .padding(.leading, 10)
+                            .font(Look.detail).foregroundStyle(.secondary)
                     case .text(_, let text):
-                        StudyMarkdown(text: text, size: 13)
-                            .padding(.leading, 12 + MessageBubble.tail).padding(.trailing, 12).padding(.vertical, 7)
-                            .background(MessageBubble(fromMe: false).fill(Self.received))
+                        StudyMarkdown(text: text, size: 14.5, streaming: running && part.id == message.parts.last?.id).lineSpacing(3)
                     }
                 }
                 if running { TypingIndicator() }
                 if let error = message.error {
                     Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 12)).foregroundStyle(.orange)
+                        .font(Look.detail).foregroundStyle(.orange)
                         .textSelection(.enabled)
-                        .padding(.leading, 10)
                 }
             }
-            .padding(.trailing, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-}
-
-/// Fumetto di Messaggi: rettangolo arrotondato con la codina in basso dalla parte di chi scrive.
-/// Il corpo lascia `tail` punti di spazio dal lato della codina.
-nonisolated private struct MessageBubble: Shape {
-    static let tail: CGFloat = 5
-    let fromMe: Bool
-
-    func path(in rect: CGRect) -> Path {
-        let w = rect.width, h = rect.height
-        let t = Self.tail
-        let r = min(16, h / 2, (w - t) / 2)
-        // Disegnato per il lato destro; per il tutor si specchia.
-        var p = Path()
-        p.move(to: CGPoint(x: r, y: 0))
-        p.addLine(to: CGPoint(x: w - t - r, y: 0))
-        p.addArc(tangent1End: CGPoint(x: w - t, y: 0), tangent2End: CGPoint(x: w - t, y: r), radius: r)
-        p.addLine(to: CGPoint(x: w - t, y: h - min(r, 10)))
-        // Codina: scende verso l'angolo in basso a destra e torna sotto il fumetto.
-        p.addCurve(to: CGPoint(x: w, y: h),
-                   control1: CGPoint(x: w - t, y: h - 3),
-                   control2: CGPoint(x: w - 1, y: h))
-        p.addCurve(to: CGPoint(x: w - t - 9, y: h - 2.5),
-                   control1: CGPoint(x: w - 5, y: h + 0.5),
-                   control2: CGPoint(x: w - t - 5, y: h - 0.5))
-        p.addCurve(to: CGPoint(x: w - t - r, y: h),
-                   control1: CGPoint(x: w - t - 11, y: h - 0.5),
-                   control2: CGPoint(x: w - t - r + 4, y: h))
-        p.addLine(to: CGPoint(x: r, y: h))
-        p.addArc(tangent1End: CGPoint(x: 0, y: h), tangent2End: CGPoint(x: 0, y: h - r), radius: r)
-        p.addLine(to: CGPoint(x: 0, y: r))
-        p.addArc(tangent1End: CGPoint(x: 0, y: 0), tangent2End: CGPoint(x: r, y: 0), radius: r)
-        p.closeSubpath()
-        var transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
-        if !fromMe { transform = transform.translatedBy(x: w, y: 0).scaledBy(x: -1, y: 1) }
-        return p.applying(transform)
     }
 }
 
@@ -485,12 +448,12 @@ private struct TypingIndicator: View {
             let step = Int(context.date.timeIntervalSinceReferenceDate * 4) % 3
             HStack(spacing: 4) {
                 ForEach(0..<3) { i in
-                    Circle().fill(Theme.secondaryText.opacity(i == step ? 0.9 : 0.35)).frame(width: 7, height: 7)
+                    Circle().fill(.secondary).opacity(i == step ? 0.9 : 0.35).frame(width: 7, height: 7)
                 }
             }
-            .padding(.leading, 12 + MessageBubble.tail).padding(.trailing, 12).frame(height: 30)
-            .background(MessageBubble(fromMe: false).fill(TutorBubble.received))
+            .frame(height: 20)
         }
+        .accessibilityLabel("Il tutor sta scrivendo")
     }
 }
 

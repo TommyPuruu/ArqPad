@@ -35,7 +35,12 @@ final class PadInkUITests: XCTestCase {
         sleep(4)
         app.staticTexts["Tutti i comandi (nuova)"].firstMatch.tap()
         sleep(5)
-        app.staticTexts["Pagina vuota"].firstMatch.tap()
+        // L'elenco crea solo le righe visibili: si scorre fino alla pagina.
+        let empty = app.staticTexts["Pagina vuota"].firstMatch
+        for _ in 0..<8 where !(empty.exists && empty.isHittable) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4)))
+        }
+        empty.tap()
         sleep(5)
         XCTAssertEqual(app.state, .runningForeground, "L'app si è chiusa annullando")
     }
@@ -169,7 +174,7 @@ final class PadInkUITests: XCTestCase {
         (0...20).map { (x1 + (x2 - x1) * Double($0) / 20, y) }
     }
 
-    /// Cerchiare e tenere premuto: senza staccare la penna, e tenendo premuto su un cerchio già fatto.
+    /// Il cerchio da solo non seleziona; tenendo premuto sul suo bordo subito dopo, sì; dopo qualche secondo non più.
     func testCircleAndHold() throws {
         guard let log = ProcessInfo.processInfo.environment["ARQ_REGISTRO"] else { throw XCTSkip("Solo su richiesta") }
         let app = XCUIApplication()
@@ -177,20 +182,25 @@ final class PadInkUITests: XCTestCase {
         app.launch()
         sleep(4)
         func selections() -> Int { (try? String(contentsOfFile: log, encoding: .utf8))?.components(separatedBy: "SELEZIONE").count ?? 1 }
+        let border = [(0.475 + 0.14, 0.415), (0.475 + 0.14, 0.4152)]
         draw(app, line(0.40, 0.55, 0.40))
         draw(app, line(0.40, 0.55, 0.43))
         let before = selections()
-        draw(app, circle(0.475, 0.415, 0.14, 0.06), hold: 1.2)
-        keep("lazo-senza-staccare")
-        XCTAssertEqual(selections(), before + 1, "Cerchio e penna ferma: niente selezione")
-        // Tocco fuori: si torna alla penna.
-        draw(app, [(0.8, 0.75), (0.8, 0.75)])
-        sleep(1)
+        // Penna ferma alla fine del cerchio: resta un cerchio.
+        draw(app, circle(0.475, 0.415, 0.14, 0.06, over: -0.06), hold: 1.2)
+        XCTAssertEqual(selections(), before, "Il cerchio da solo ha selezionato")
+        sleep(5)
+        draw(app, border, hold: 1.2)
+        XCTAssertEqual(selections(), before, "Il bordo di un cerchio vecchio ha selezionato")
+        draw(app, circle(0.475, 0.415, 0.14, 0.06, over: -0.06))
+        // Al centro, non sul bordo: non succede niente. (Un puntino annulla il cerchio: se ne fa un altro.)
+        draw(app, [(0.475, 0.385), (0.475, 0.3852)], hold: 0.8)
+        XCTAssertEqual(selections(), before, "Premuto dentro il cerchio, non sul bordo")
         draw(app, circle(0.475, 0.415, 0.14, 0.06, over: -0.06))
         keep("lazo-cerchio")
-        draw(app, [(0.475 + 0.14, 0.415), (0.475 + 0.14, 0.4152)], hold: 1.2)
+        draw(app, border, hold: 1.0)
         keep("lazo-premuto")
-        XCTAssertEqual(selections(), before + 2, "Premuto sul cerchio: niente selezione")
+        XCTAssertEqual(selections(), before + 1, "Premuto sul bordo: niente selezione")
     }
 
     /// Evidenziatore normale e a punta dritta: vanno sotto la penna; un solo "annulla" li toglie.
@@ -223,7 +233,7 @@ final class PadInkUITests: XCTestCase {
             app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
         }
         func center(_ e: XCUIElement) -> XCUICoordinate { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)) }
-        let note = element("Foglietto")
+        let note = element("Foglietto,")
         XCTAssertTrue(note.waitForExistence(timeout: 20))
         keep("tela-1-inizio")
 
@@ -233,11 +243,13 @@ final class PadInkUITests: XCTestCase {
         app.typeText("Ciao tela")
         keep("tela-2-testo")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)).tap()
-        let written = element("Foglietto, Ciao tela")
+        // Il foglietto di prova ha già un testo: quello nuovo si aggiunge in fondo.
+        let written = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Foglietto' AND label CONTAINS 'Ciao tela'")).firstMatch
         XCTAssertTrue(written.waitForExistence(timeout: 5), "Testo non salvato")
 
         let before = written.frame
-        center(written).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.72)))
+        // Si sceglie e si sposta tenendo premuto: un trascinamento veloce muove la tela.
+        center(written).press(forDuration: 0.6, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.72)))
         let moved = written.frame
         XCTAssertGreaterThan(moved.midY - before.midY, 80, "Il foglietto non si sposta con il dito")
         XCTAssertTrue(app.buttons["Duplica"].firstMatch.waitForExistence(timeout: 3), "Manca la barra dell'elemento")
@@ -270,7 +282,7 @@ final class PadInkUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         app.launchArguments = base
         app.launch()
-        XCTAssertTrue(element("Foglietto, Ciao tela").waitForExistence(timeout: 20), "Riaprendo la tela il foglietto non c'è")
+        XCTAssertTrue(written.waitForExistence(timeout: 20), "Riaprendo la tela il foglietto non c'è")
         keep("tela-6-riaperta")
     }
 

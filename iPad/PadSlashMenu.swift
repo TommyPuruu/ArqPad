@@ -166,7 +166,7 @@ struct PadInlineEquationEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            TextField("Scrivi in LaTeX, per esempio \\frac{a}{b}", text: $tex, axis: .vertical)
+            TextField("Come in Typst, per esempio a/b o sqrt(x)", text: $tex, axis: .vertical)
                 .font(.system(.body, design: .monospaced))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -180,7 +180,7 @@ struct PadInlineEquationEditor: View {
             }
             HStack {
                 Spacer()
-                Button("Fine") { store.finishAtomicEdit() }.buttonStyle(.glassProminent)
+                Button("Fine") { store.finishAtomicEdit() }.buttonStyle(MainActionStyle())
             }
         }
         .padding(18)

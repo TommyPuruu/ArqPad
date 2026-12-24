@@ -246,11 +246,19 @@ nonisolated final class TranscriptCollector: NSObject, SFSpeechRecognitionTaskDe
 final class RecordingSession {
     private static var sessions: [UUID: RecordingSession] = [:]
     static func of(_ block: Block) -> RecordingSession {
-        if let s = sessions[block.id] { return s }
+        if let s = sessions[block.id] { s.block = block; return s }
         let s = RecordingSession()
+        s.block = block
         sessions[block.id] = s
         return s
     }
+
+    /// Il blocco di questa registrazione, per collegare l'audio a ciò che si scrive nella pagina.
+    @ObservationIgnored private weak var block: Block?
+    /// Che cosa si è scritto, e quando, durante la registrazione in corso.
+    @ObservationIgnored private(set) var timeline = RecordingTimeline()
+    @ObservationIgnored private var watcher = WritingWatcher(nil)
+    @ObservationIgnored private var lastLook = 0.0
 
     var isRecording = false
     var isPlaying = false
@@ -305,6 +313,10 @@ final class RecordingSession {
             self.recorder = recorder
             fileURL = url
             isRecording = true
+            timeline = RecordingTimeline()
+            timeline.anchor(Date(), 0)
+            watcher = WritingWatcher(block?.page)
+            lastLook = 0
             elapsed = 0
             levels = []
             startTimer()
@@ -314,6 +326,7 @@ final class RecordingSession {
     }
 
     func stopRecording() -> URL? {
+        if let recorder { look(recorder.currentTime); timeline.duration = recorder.currentTime }
         recorder?.stop()
         recorder = nil
         isRecording = false
@@ -365,6 +378,14 @@ final class RecordingSession {
         return made
     }
 
+    /// Riproduce da un momento preciso.
+    func play(_ data: Data, from time: Double) {
+        load(data)
+        guard ensurePlayer() != nil else { error = "Impossibile riprodurre la registrazione."; return }
+        seek(to: time)
+        if !isPlaying { togglePlay(data) }
+    }
+
     func togglePlay(_ data: Data) {
         load(data)
         guard let player = ensurePlayer() else { error = "Impossibile riprodurre la registrazione."; return }
@@ -379,11 +400,13 @@ final class RecordingSession {
         guard let player = ensurePlayer() else { return }
         player.currentTime = max(0, min(time, duration))
         currentTime = player.currentTime
+        if let block { AudioNotes.shared.listen(to: block, at: currentTime) }
     }
 
     func skip(_ seconds: Double) { seek(to: currentTime + seconds) }
 
     func reset() {
+        if let block { AudioNotes.shared.stop(block.id) }
         player?.stop()
         player = nil
         loadedData = nil
@@ -412,17 +435,28 @@ final class RecordingSession {
         timer = nil
     }
 
+    /// Ora vera e testi cambiati, una volta al secondo.
+    private func look(_ time: Double) {
+        lastLook = time
+        timeline.anchor(Date(), time)
+        guard let block else { return }
+        for (id, at) in watcher.changes(block.page, except: block.id) { timeline.mark(id, at: at, time: time) }
+    }
+
     private func tick() {
         if let recorder, isRecording {
             recorder.updateMeters()
             elapsed = recorder.currentTime
+            if elapsed - lastLook >= 1 { look(elapsed) }
             let db = recorder.averagePower(forChannel: 0)
             levels.append(max(0.04, min(1, (db + 50) / 50)))
             if levels.count > 160 { levels.removeFirst(levels.count - 160) }
         }
         if let player {
             currentTime = player.currentTime
+            if isPlaying, let block { AudioNotes.shared.listen(to: block, at: currentTime) }
             if isPlaying && !player.isPlaying {
+                if let block { AudioNotes.shared.stop(block.id) }
                 isPlaying = false
                 currentTime = 0
                 player.currentTime = 0

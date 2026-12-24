@@ -61,7 +61,7 @@ struct StandalonePDFView: View {
             }
             .padding(.horizontal, 16).frame(height: 48)
             Divider()
-            PDFKitView(data: block.fileData, pageIndex: $pageIndex, pageCount: $pageCount, command: $scaleCommand)
+            PDFKitView(data: block.fileData, ink: block.pdfInk, pageIndex: $pageIndex, pageCount: $pageCount, command: $scaleCommand)
         }
         .background(Color(nsColor: .underPageBackgroundColor))
     }
@@ -71,6 +71,8 @@ enum PDFScaleCommand { case larger, smaller, fit }
 
 struct PDFKitView: NSViewRepresentable {
     let data: Data?
+    /// Scritte fatte sull'iPad: qui si guardano.
+    var ink: [Int: Data] = [:]
     @Binding var pageIndex: Int
     @Binding var pageCount: Int
     @Binding var command: PDFScaleCommand?
@@ -83,7 +85,8 @@ struct PDFKitView: NSViewRepresentable {
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
         view.backgroundColor = .underPageBackgroundColor
-        if let data, let document = PDFDocument(data: data) {
+        if let data, let document = PDFInk.document(data, ink: ink) {
+            context.coordinator.ink = ink
             view.document = document
             DispatchQueue.main.async { pageCount = document.pageCount }
         }
@@ -96,6 +99,12 @@ struct PDFKitView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PDFView, context: Context) {
+        // Arrivate altre scritte con la sincronizzazione: si aggiornano senza riaprire il documento.
+        if context.coordinator.ink != ink, let document = view.document {
+            context.coordinator.ink = ink
+            PDFInk.apply(ink, to: document)
+            view.layoutDocumentView()
+        }
         guard let command else { return }
         switch command {
         case .larger: view.zoomIn(nil)
@@ -109,6 +118,9 @@ struct PDFKitView: NSViewRepresentable {
         if let observer = coordinator.observer { NotificationCenter.default.removeObserver(observer) }
     }
 
-    final class Coordinator { var observer: NSObjectProtocol? }
+    final class Coordinator {
+        var observer: NSObjectProtocol?
+        var ink: [Int: Data] = [:]
+    }
 }
 #endif

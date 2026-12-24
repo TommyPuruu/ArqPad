@@ -5,6 +5,7 @@ import SwiftUI
 struct QuadernoPadApp: App {
     let container: ModelContainer
     @State private var store: PadStore
+    @Environment(\.scenePhase) private var phase
 
     init() {
         let schema = Schema([Page.self, Block.self, StudyItem.self, Subject.self, TutorChat.self])
@@ -24,6 +25,12 @@ struct QuadernoPadApp: App {
                 // Come in Note: pulsanti delle barre e menu bianchi (neri nel tema chiaro).
                 // Il giallo resta dentro la pagina e nell'elenco (cursore, spunte, selezione): PadAccent.
                 .tint(Color(.label))
+                .onOpenURL { store.handle($0) }
+                .onChange(of: phase, initial: true) { _, phase in
+                    // Aprendo si raccoglie quello che è arrivato da Condividi; lasciando si aggiornano i widget.
+                    if phase == .active { store.collectShared() }
+                    if phase == .background { ShareInbox.publish(store.context) }
+                }
         }
         .modelContainer(container)
     }

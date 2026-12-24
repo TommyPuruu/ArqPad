@@ -11,6 +11,17 @@ enum DrawingRender {
         return cache
     }()
 
+    /// Un disegno alla volta: molti insieme, sui thread di Swift, si aspettano a vicenda e PencilKit si blocca per sempre.
+    private nonisolated static let queue = DispatchQueue(label: "arqpad.disegni", qos: .userInitiated)
+
+    nonisolated static func inLine<T>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { (done: CheckedContinuation<Box<T>, Never>) in
+            queue.async { done.resume(returning: Box(value: work())) }
+        }.value
+    }
+
+    private nonisolated struct Box<T>: @unchecked Sendable { let value: T }
+
     nonisolated static func key(_ data: Data, dark: Bool) -> NSString {
         "\(data.count)-\(data.hashValue)-\(dark ? 1 : 0)" as NSString
     }
@@ -59,9 +70,12 @@ struct DrawingPreview: View {
                 Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: image.size.width, alignment: .leading)
                 #endif
             } else {
-                Label(placeholder, systemImage: "pencil.tip.crop.circle")
+                // Un foglietto vuoto: si vede dove finisce il disegno e dove toccare.
+                Label(placeholder, systemImage: "pencil.tip")
+                    .font(Look.body)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 120)
+                    .background(.primary.opacity(0.04), in: .rect(cornerRadius: 14))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -70,7 +84,7 @@ struct DrawingPreview: View {
             let dark = colorScheme == .dark
             if let hit = DrawingRender.cached(data, dark: dark) { image = hit; return }
             let scale = displayScale
-            image = await Task.detached(priority: .userInitiated) { DrawingRender.render(data, dark: dark, scale: scale) }.value
+            image = await DrawingRender.inLine { DrawingRender.render(data, dark: dark, scale: scale) }
         }
     }
 }
@@ -79,6 +93,8 @@ struct DrawingPreview: View {
 /// x = 0 è l'inizio del testo, y = 0 l'inizio della pagina. Solo da guardare.
 struct PageInkOverlay: View {
     let data: Data
+    /// Fin dove arriva l'inchiostro, perché la pagina sia lunga abbastanza da mostrarlo tutto.
+    var onBottom: (CGFloat) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @State private var rendered: (image: PlatformImage, rect: CGRect)?
@@ -102,7 +118,7 @@ struct PageInkOverlay: View {
         .accessibilityHidden(true)
         .task(id: "\(data.count)-\(data.hashValue)-\(colorScheme == .dark)") {
             let dark = colorScheme == .dark, scale = displayScale, data = data
-            let result = await Task.detached(priority: .userInitiated) { () -> (PlatformImage, CGRect)? in
+            let result = await DrawingRender.inLine { () -> (PlatformImage, CGRect)? in
                 guard let drawing = try? PKDrawing(data: data), !drawing.strokes.isEmpty else { return nil }
                 let rect = drawing.bounds.insetBy(dx: -4, dy: -4)
                 var image: PlatformImage?
@@ -116,8 +132,9 @@ struct PageInkOverlay: View {
                 }
                 #endif
                 return image.map { ($0, rect) }
-            }.value
+            }
             rendered = result.map { (image: $0.0, rect: $0.1) }
+            onBottom(result?.1.maxY ?? 0)
         }
     }
 }

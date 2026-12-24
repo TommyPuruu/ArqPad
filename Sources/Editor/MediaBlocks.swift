@@ -16,9 +16,11 @@ extension Block {
             .appendingPathComponent(id.uuidString, isDirectory: true)
         let name = (fileName?.isEmpty == false ? fileName! : "file").replacingOccurrences(of: "/", with: "-")
         let url = folder.appendingPathComponent(name)
-        if !FileManager.default.fileExists(atPath: url.path) {
+        // Un PDF con le scritte della penna si riscrive ogni volta: possono essere cambiate.
+        let ink = pdfInk
+        if kind == .pdf || !FileManager.default.fileExists(atPath: url.path) {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? data.write(to: url)
+            try? PDFInk.merged(data, ink: ink).write(to: url)
         }
         return url
     }
@@ -28,6 +30,8 @@ extension Block {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: url) else { return }
         fileData = data
+        // Le scritte erano sulle pagine del PDF di prima.
+        if kind == .pdf { pdfInk = [:] }
         fileName = url.lastPathComponent
         if kind == .recording, text.isEmpty { text = url.deletingPathExtension().lastPathComponent }
         urlString = nil
@@ -508,7 +512,7 @@ struct PDFBlockView: NSViewRepresentable {
 
     private func load(into view: PDFView) {
         if let data = block.fileData {
-            view.document = PDFDocument(data: data)
+            view.document = PDFInk.document(data, ink: block.pdfInk)
         } else if let url = block.url {
             Task {
                 if let data = await SafeNet.data(from: url) {

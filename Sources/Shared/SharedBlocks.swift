@@ -347,7 +347,7 @@ nonisolated enum MarkdownLines {
         for rawLine in string.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
             if var lines = codeLines {
                 if rawLine.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    result.append(ParsedLine(kind: .code, text: lines.joined(separator: "\n"), language: codeLanguage))
+                    result.append(ParsedLine(kind: codeLanguage.lowercased() == "grafico" ? .graph : .code, text: lines.joined(separator: "\n"), language: codeLanguage.lowercased() == "grafico" ? "" : codeLanguage))
                     codeLines = nil
                 } else {
                     lines.append(rawLine)
@@ -404,7 +404,7 @@ nonisolated enum MarkdownLines {
             }
             result.append(matched ?? ParsedLine(kind: .text, text: line, indent: indent))
         }
-        if let lines = codeLines { result.append(ParsedLine(kind: .code, text: lines.joined(separator: "\n"), language: codeLanguage)) }
+        if let lines = codeLines { result.append(ParsedLine(kind: codeLanguage.lowercased() == "grafico" ? .graph : .code, text: lines.joined(separator: "\n"), language: codeLanguage.lowercased() == "grafico" ? "" : codeLanguage)) }
         if let lines = mathLines { result.append(ParsedLine(kind: .equation, text: lines.joined(separator: "\n"))) }
         while let last = result.last, last.kind == .text, last.text.isEmpty, result.count > 1 { result.removeLast() }
         return result

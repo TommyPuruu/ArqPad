@@ -21,6 +21,8 @@ final class PadMathRenderer: NSObject, WKNavigationDelegate {
     private var isBusy = false
     private var queue: [(Key, [(UIImage?) -> Void])] = []
     private let cache = NSCache<NSString, UIImage>()
+    /// Linea di base e validità di ogni formula disegnata (il testo dei materiali le allinea alle parole).
+    private var details: [NSString: (baseline: CGFloat, valid: Bool)] = [:]
     private var idleTask: Task<Void, Never>?
 
     private override init() {
@@ -29,6 +31,7 @@ final class PadMathRenderer: NSObject, WKNavigationDelegate {
     }
 
     func cached(_ key: Key) -> UIImage? { cache.object(forKey: Self.cacheKey(key)) }
+    func detail(_ key: Key) -> (baseline: CGFloat, valid: Bool)? { details[Self.cacheKey(key)] }
 
     func render(_ key: Key) async -> UIImage? {
         if let hit = cached(key) { return hit }
@@ -110,6 +113,8 @@ final class PadMathRenderer: NSObject, WKNavigationDelegate {
                 self.finish(key, image: nil, completions: completions)
                 return
             }
+            if self.details.count > 2000 { self.details.removeAll() }
+            self.details[Self.cacheKey(key)] = (info["baseline"] as? Double ?? height * 0.75, info["error"] as? String == nil)
             let config = WKSnapshotConfiguration()
             config.rect = CGRect(x: 0, y: 0, width: width, height: height)
             config.afterScreenUpdates = true
@@ -153,6 +158,18 @@ struct PadMathView: View {
     }
 
     private var key: PadMathRenderer.Key {
-        .init(tex: tex, display: display, fontSize: fontSize, dark: colorScheme == .dark)
+        .init(tex: Typst.tex(tex), display: display, fontSize: fontSize, dark: colorScheme == .dark)
+    }
+}
+
+extension MathPicture {
+    /// Disegna una formula per i materiali di studio; nil se il LaTeX non è valido.
+    static func render(_ tex: String, display: Bool, size: CGFloat, dark: Bool) async -> MathPicture? {
+        let tex = tex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tex.isEmpty else { return nil }
+        let key = PadMathRenderer.Key(tex: tex, display: display, fontSize: size, dark: dark)
+        guard let image = await PadMathRenderer.shared.render(key) else { return nil }
+        let detail = PadMathRenderer.shared.detail(key) ?? (image.size.height * 0.75, true)
+        return detail.valid ? MathPicture(native: image, baseline: detail.baseline) : nil
     }
 }

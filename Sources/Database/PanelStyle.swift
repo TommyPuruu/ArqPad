@@ -3,17 +3,16 @@ import AppKit
 import SwiftUI
 
 /// Elementi comuni dei pannelli del database, nello stile di Impostazioni di Sistema:
-/// gruppi arrotondati, icone colorate in un quadratino, separatori rientrati.
+/// gruppi arrotondati, icone semplici in grigio (rosse solo per eliminare), separatori rientrati.
 struct SettingsIcon: View {
     let symbol: String
     let color: NSColor
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.white)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(color == .systemRed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
             .frame(width: 22, height: 22)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: color).gradient))
     }
 }
 

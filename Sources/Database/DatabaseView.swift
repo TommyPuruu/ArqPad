@@ -21,7 +21,7 @@ struct DatabaseView: View {
         VStack(alignment: .leading, spacing: 0) {
             DatabaseToolbar(controller: controller)
                 .padding(.bottom, 4)
-            Divider().opacity(0.6)
+            Divider()
             Group {
                 switch controller.activeView.layout {
                 case .table: TableLayoutView(controller: controller)
@@ -59,10 +59,10 @@ struct DatabaseToolbar: View {
                 ViewTab(view: view, isActive: view.id == controller.activeView.id, controller: controller)
             }
             Button { showAddView = true } label: {
-                Image(systemName: "plus").frame(width: 16, height: 16)
+                ToolbarIcon(symbol: "plus")
             }
-            .buttonStyle(.glass).buttonBorderShape(.circle).tint(nil)
-            .help("Aggiungi una vista")
+            .buttonStyle(.plain)
+            .help("Aggiungi una vista").accessibilityLabel("Aggiungi una vista")
             .popover(isPresented: $showAddView, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Aggiungi una vista").font(.system(size: 12)).foregroundStyle(Theme.tertiaryText).padding(8)
@@ -81,7 +81,7 @@ struct DatabaseToolbar: View {
                 TextField("Cerca…", text: $controller.search)
                     .textFieldStyle(.plain).font(.system(size: 13)).frame(width: 150)
                     .padding(.horizontal, 12).frame(height: 28)
-                    .glassEffect(.regular, in: .capsule)
+                    .background(Theme.hover, in: .capsule)
                     .onExitCommand { controller.search = ""; controller.isSearching = false }
             }
             let hasFilter = !controller.activeView.filters.isEmpty || !controller.activeView.filterGroups.isEmpty
@@ -103,12 +103,8 @@ struct DatabaseToolbar: View {
     }
 
     private func iconButton(_ symbol: String, active: Bool, help: String, action: @escaping () -> Void) -> some View {
-        // Vetro di sistema; nel colore del tema quando il filtro o l'ordinamento è attivo.
-        Button(action: action) {
-            // Riquadro fisso: tutti i cerchi della stessa misura, qualunque sia il simbolo.
-            Image(systemName: symbol).frame(width: 16, height: 16)
-        }
-        .buttonStyle(.glass).buttonBorderShape(.circle).tint(active ? Theme.accent : nil).help(help)
+        Button(action: action) { ToolbarIcon(symbol: symbol, isActive: active) }
+            .buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
 }
 
@@ -124,21 +120,11 @@ struct NewRowButton: View {
 
     @ViewBuilder private var content: some View {
         // Come il pulsante diviso di Notion: "Nuovo" aggiunge subito una riga, la freccia apre i modelli.
-        GlassEffectContainer(spacing: 4) {
-            HStack(spacing: 4) {
-                Button { controller.addRow(open: controller.activeView.layout != .table) } label: {
-                    Label("Nuovo", systemImage: "plus")
-                }
-                .buttonStyle(.glassProminent).buttonBorderShape(.capsule).tint(Theme.accent)
-                NativeMenuButton { templateEntries } label: {
-                    Image(systemName: "chevron.down").frame(width: 14, height: 14)
-                }
-                .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(Theme.accent)
-                .help("Modelli")
-            }
+        NewRowCapsule { controller.addRow(open: controller.activeView.layout != .table) } templates: {
+            NativeMenuButton { templateEntries } label: { NewRowChevron() }
+                .help("Modelli").accessibilityLabel("Modelli")
         }
-        .fixedSize()
-        .padding(.leading, 4)
+        .padding(.leading, 6)
     }
 
     private var templateEntries: [MenuEntry] {
@@ -176,13 +162,10 @@ struct ViewTab: View {
         Button {
             if isActive { menu = true } else { controller.activeViewID = view.id }
         } label: {
-            Label(view.name, systemImage: view.layout.symbol)
-                .lineLimit(1)
-                .fontWeight(isActive ? .semibold : .regular)
-                .foregroundStyle(isActive ? Theme.text : Theme.secondaryText)
+            ViewTabLabel(name: view.name, symbol: view.layout.symbol, isActive: isActive)
         }
-        // Scheda della vista: vetro di sistema; quella attiva in grassetto.
-        .buttonStyle(.glass).buttonBorderShape(.capsule).tint(nil)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .popover(isPresented: $menu, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
@@ -730,11 +713,10 @@ struct TableLayoutView: View {
         } label: {
             HStack(spacing: 6) { Image(systemName: "plus"); Text("Nuova pagina") }
                 .font(.system(size: 14)).foregroundStyle(Theme.tertiaryText)
-                .padding(.leading, 8).frame(width: tableWidth, height: 33, alignment: .leading).contentShape(Rectangle())
+                .padding(.leading, 8).frame(width: tableWidth, height: 38, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain).hoverBackground(cornerRadius: 0)
         .opacity(controller.schema.isLocked ? 0 : 1).allowsHitTesting(!controller.schema.isLocked)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 
     private var tableWidth: CGFloat {
@@ -771,15 +753,11 @@ struct GroupHeader: View {
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
                     .rotationEffect(.degrees(collapsed ? 0 : 90)).frame(width: 18, height: 18).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(Theme.secondaryText)
-            if let color = group.color, property?.type.hasOptions == true {
-                OptionChip(option: SelectOption(name: group.title, color: color), isStatus: property?.type == .status)
-            } else {
-                Text(group.title).font(.system(size: 14, weight: .medium))
-            }
-            Text("\(group.rows.count)").font(.system(size: 13)).foregroundStyle(Theme.tertiaryText)
+            GroupTitle(title: group.title, color: property?.type.hasOptions == true ? group.color.map { OptionColor.dot($0) } : nil,
+                       count: group.rows.count)
             Spacer()
         }
-        .padding(.top, 10).padding(.bottom, 4)
+        .padding(.top, 16).padding(.bottom, 6)
     }
 }
 
@@ -815,8 +793,8 @@ struct TableHeader: View {
                 }.frame(width: 240, height: 380)
             }
         }
-        .frame(height: 30)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider.opacity(0.6)).frame(height: 0.5) }
+        .frame(height: 32)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 }
 
@@ -830,17 +808,16 @@ struct HeaderCell: View {
     var body: some View {
         Button { menu = true } label: {
             HStack(spacing: 6) {
-                Image(systemName: property.type.symbol).font(.system(size: 11))
-                Text(property.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text(property.name).font(Look.sideHeader).lineLimit(1)
                 Spacer(minLength: 0)
                 if controller.activeView.sorts.contains(where: { $0.propertyID == property.id }) {
                     Image(systemName: "arrow.up.arrow.down").font(.system(size: 9))
                 }
             }
             .foregroundStyle(Theme.secondaryText).padding(.horizontal, 8)
-            .frame(width: width, height: 30).contentShape(Rectangle())
+            .frame(width: width, height: 32).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).hoverBackground(cornerRadius: 6)
+        .buttonStyle(.plain).hoverBackground(cornerRadius: 6).help(property.type.name)
         .overlay(alignment: .trailing) {
             Rectangle().fill(Color.clear).frame(width: 6).contentShape(Rectangle())
                 .pointerStyle(.columnResize)
@@ -1081,9 +1058,9 @@ struct TableRow: View {
     var body: some View {
         let view = controller.activeView
         HStack(spacing: 0) {
-            // Come in Notion: a sinistra la maniglia, "APRI" dentro la cella del titolo.
+            // Come in Notion: a sinistra la maniglia, "Apri" dentro la cella del titolo.
             Image(systemName: "circle.grid.2x3.fill").font(.system(size: 9))
-                .foregroundStyle(Theme.tertiaryText).frame(width: 28, height: 33).opacity(hovering ? 1 : 0)
+                .foregroundStyle(Theme.tertiaryText).frame(width: 28, height: 38).opacity(hovering ? 1 : 0)
             ForEach(props) { p in
                 Group {
                     if p.type == .title {
@@ -1093,7 +1070,7 @@ struct TableRow: View {
                                     Button { controller.open(row) } label: {
                                         HStack(spacing: 3) {
                                             Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9, weight: .semibold))
-                                            Text("APRI").font(.system(size: 11, weight: .semibold))
+                                            Text("Apri").font(.system(size: 11, weight: .semibold))
                                         }
                                         .foregroundStyle(Theme.secondaryText)
                                         .padding(.horizontal, 6).frame(height: 22)
@@ -1105,11 +1082,11 @@ struct TableRow: View {
                                 }
                             }
                     } else {
-                        EditableCell(row: row, property: p, controller: controller, wrap: view.wrapCells)
+                        EditableCell(row: row, property: p, controller: controller, wrap: view.wrapCells, minHeight: 38)
                     }
                 }
                 .frame(width: controller.displayWidth(p, props), alignment: .leading)
-                .overlay(alignment: .trailing) { if view.verticalLines { Rectangle().fill(Theme.divider).frame(width: 1) } }
+                .overlay(alignment: .trailing) { if view.verticalLines { Rectangle().fill(Theme.divider.opacity(0.5)).frame(width: 1) } }
                 .frozenColumn(p.type == .title && view.freezeTitle, offset: controller.tableScrollX)
             }
             Spacer(minLength: 0).frame(width: 32)
@@ -1134,7 +1111,7 @@ extension TableRow {
     }
 }
 
-/// Cella del titolo: si scrive direttamente; "APRI" compare a destra al passaggio del mouse.
+/// Cella del titolo: si scrive direttamente; "Apri" compare a destra al passaggio del mouse.
 struct TitleCell: View {
     let controller: DatabaseController
     let row: Page
@@ -1149,7 +1126,7 @@ struct TitleCell: View {
                 .onSubmit { controller.revision += 1 }
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
-        .frame(maxWidth: .infinity, minHeight: 33, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
     }
 }
 

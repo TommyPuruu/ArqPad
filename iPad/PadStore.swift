@@ -48,8 +48,16 @@ final class PadStore {
     var atomicEdit: PadAtomicEdit?
     /// Pagina a schermo intero: barra laterale nascosta, come Note.
     var sidebarHidden = false
+    /// "Solo tela": anche l'orologio in alto sparisce.
+    var boardOnly = false
     /// Blocco Disegno aperto sulla tela a tutto schermo.
     var drawingEdit: UUID?
+    /// Grafico aperto nell'editor, con gli eventuali tratti da leggere.
+    var graphEdit: PadGraphEdit?
+    /// Fin dove arriva il testo della pagina aperta, nelle misure dell'inchiostro.
+    @ObservationIgnored var textHeight: CGFloat = 0
+    /// Tratti selezionati con il lazo sulla pagina: si possono trasformare in un grafico.
+    var selectedInk: [[CGPoint]] = []
     /// Modalità penna: Apple Pencil scrive sopra tutta la pagina aperta.
     var inkMode = false
     /// Cresce dopo ogni sincronizzazione: la pagina aperta si ridisegna con il contenuto arrivato dal Mac.
@@ -75,6 +83,7 @@ final class PadStore {
 
     init(context: ModelContext) {
         self.context = context
+        TypingSaver.shared.start(context)
         reloadPages()
         // L'elenco delle pagine si rilegge solo dopo un salvataggio, non a ogni lettera scritta.
         saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] _ in
@@ -91,7 +100,9 @@ final class PadStore {
         if ProcessInfo.processInfo.arguments.contains("-nuova-pagina-comandi") { createCommandsPage() }
         #if DEBUG
         // "-studio-prova": una materia di prova con flashcard, quiz ed esercizi (solo nel simulatore), poi la Dashboard di studio.
+        #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-studio-prova") { seedStudyDemo() }
+        #endif
         // Solo per le prove nel simulatore: "-apri <titolo>" apre quella pagina all'avvio.
         let arguments = ProcessInfo.processInfo.arguments
         if let index = arguments.firstIndex(of: "-apri"), index + 1 < arguments.count {
@@ -102,6 +113,14 @@ final class PadStore {
                 let page = createPage(in: nil, rootPages: [])
                 page.title = title
                 if arguments.contains("-tela-prova") { page.becomeBoard(in: context) }
+                page.inkData = GraphDemo.handwriting(at: page.isBoard ? CGPoint(x: -120, y: -40) : CGPoint(x: 60, y: 260))?.dataRepresentation()
+                if arguments.contains("-attivita-prova") { fillTasksDemo(page) }
+                if arguments.contains("-righe-prova") { fillLinesDemo(page) }
+                if arguments.contains("-disegno-prova") {
+                    page.sortedBlocks.first?.text = "Il ciclo dell'acqua"
+                    insertBlock(after: insertBlock(after: page.sortedBlocks.last, kind: .drawing), text: "Sotto il disegno")
+                }
+                if arguments.contains("-tabelle-prova") { fillInlineDemo(page) }
                 save()
             }
             let descriptor = FetchDescriptor<Page>(predicate: #Predicate { $0.title == title && !$0.isTrashed })
@@ -122,6 +141,34 @@ final class PadStore {
                 // "-menu-menzioni": mostra il menu "@" sull'ultimo blocco, senza toccare il testo.
                 if arguments.contains("-menu-menzioni"), let last = page.sortedBlocks.last {
                     mention = MentionState(blockID: last.id, location: 0, trigger: .at)
+                }
+                // "-grafico": tre grafici nella pagina; "-grafico-apri" apre l'editor, "-tratti <file>" con una scrittura da leggere.
+                if arguments.contains("-grafico") {
+                    var last: Block?
+                    for line in MarkdownLines.parse(GraphDemo.markdown) { last = insertBlock(after: last ?? page.sortedBlocks.last, in: page, kind: line.kind, text: line.text) }
+                    if arguments.contains("-grafico-apri"), let graph = page.sortedBlocks.first(where: { $0.kind == .graph }) { graphEdit = PadGraphEdit(blockID: graph.id) }
+                }
+                // "-audio-prova <file>": registrazione di prova collegata a tre righe e tre tratti; si riascolta dal quarto secondo.
+                if let a = arguments.firstIndex(of: "-audio-prova"), a + 1 < arguments.count, let audio = try? Data(contentsOf: URL(filePath: arguments[a + 1])) {
+                    AudioNotes.demo(page, audio: audio, from: 4) { context.insert($0); $0.page = page }
+                }
+                // "-pdf-scritto <file>": un PDF con una riga scritta a mano sulla prima pagina ("-apri-pdf" lo apre).
+                if let a = arguments.firstIndex(of: "-pdf-scritto"), a + 1 < arguments.count, let data = try? Data(contentsOf: URL(filePath: arguments[a + 1])) {
+                    let block = insertBlock(after: page.sortedBlocks.last, in: page, kind: .pdf, text: "")
+                    block.fileData = data
+                    block.fileName = "Dispensa.pdf"
+                    block.pdfInk = [0: InkText.demo("Da ripassare bene", at: CGPoint(x: 90, y: 300)).dataRepresentation()]
+                    save()
+                }
+                // "-scritta-prova <parole>": una riga scritta a mano in fondo al foglio, da trovare con "-cerca".
+                if let a = arguments.firstIndex(of: "-scritta-prova"), a + 1 < arguments.count {
+                    page.inkData = InkText.demo(arguments[a + 1], at: CGPoint(x: 80, y: 1500)).dataRepresentation()
+                    save()
+                }
+                // "-inserisci-grafico": come il menu "/" sull'ultima riga; si apre l'editor vuoto.
+                if arguments.contains("-inserisci-grafico"), let last = page.sortedBlocks.last { convert(last, to: .graph) }
+                if let t = arguments.firstIndex(of: "-tratti"), t + 1 < arguments.count, let raw = try? Data(contentsOf: URL(filePath: arguments[t + 1])), let strokes = try? JSONDecoder().decode([[CGPoint]].self, from: raw) {
+                    makeGraph(from: strokes, in: page)
                 }
                 if arguments.contains("-schermo-intero") { sidebarHidden = true }
                 if arguments.contains("-penna") { inkMode = true }
@@ -612,7 +659,7 @@ extension PadStore {
     /// Voci del Mac che sull'iPad funzionano già; le altre si aggiungono man mano.
     static let slashSupported: Set<BlockKind> = [
         .text, .page, .todo, .heading1, .heading2, .heading3, .bullet, .numbered, .toggle, .quote, .divider,
-        .callout, .image, .video, .audio, .code, .file, .pdf, .equation,
+        .callout, .image, .video, .audio, .code, .file, .pdf, .equation, .graph,
         .database, .databaseFull, .boardView, .galleryView, .listView, .calendarView, .timelineView, .chartView,
         .table, .bookmark, .embed, .map, .columns2, .columns3, .recording, .inlineEquation, .drawing, .linkToPage, .linkedView, .toc, .breadcrumb, .button, .synced,
     ]
@@ -800,6 +847,15 @@ extension PadStore {
         case .columns2, .columns3:
             insertColumns(kind == .columns2 ? 2 : 3, replacing: block)
             return
+        case .graph:
+            let target = isEmpty ? block : insertBlock(after: block)
+            target.kind = .graph
+            target.text = ""
+            target.runs = []
+            target.tableData = nil
+            if page.sortedBlocks.last?.id == target.id { _ = insertBlock(after: target) }
+            focus(nil)
+            graphEdit = PadGraphEdit(blockID: target.id)
         case .drawing:
             let target = isEmpty ? block : insertBlock(after: block)
             target.kind = .drawing
@@ -938,6 +994,51 @@ extension PadStore {
 
 struct PadPeek: Identifiable, Equatable {
     var id: UUID
+}
+
+extension PadStore {
+    /// Quello che è arrivato da "Condividi → ArqPad" diventa pagine nella materia scelta.
+    func collectShared() {
+        ShareInbox.collect(context, page: { self.page(with: $0) }) { parent in
+            createPage(in: parent, rootPages: allPages().filter { $0.parent == nil }, addLink: false)
+        }
+        Task { try? await Task.sleep(for: .seconds(2)); ShareInbox.publish(context) }
+    }
+
+    /// Tocco su un widget o su un collegamento quaderno://.
+    func handle(_ url: URL) {
+        guard url.scheme == "quaderno" else { return }
+        let id = url.pathComponents.dropFirst().first.flatMap(UUID.init(uuidString:))
+        switch url.host() {
+        case "studio": route = .study
+        case "materia": if let id { route = .subject(id) } else { route = .study }
+        case "page": if let id, let page = page(with: id), !page.isEffectivelyTrashed { open(page) }
+        default: break
+        }
+    }
+
+    /// Pagine con la parola nel titolo, nel testo o scritta a mano: prima i titoli, poi le più recenti.
+    func find(_ query: String, limit: Int = 100) -> [Page] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return [] }
+        var titles: [Page] = [], others: [Page] = []
+        for page in allPages() where !page.isTeamspace && !page.isEffectivelyTrashed {
+            switch SearchHit.find(q, in: page) {
+            case .title: titles.append(page)
+            case .text, .ink: others.append(page)
+            case nil: break
+            }
+        }
+        let recent: (Page, Page) -> Bool = { ($0.lastOpenedAt ?? $0.updatedAt) > ($1.lastOpenedAt ?? $1.updatedAt) }
+        return Array((titles.sorted(by: recent) + others.sorted(by: recent)).prefix(limit))
+    }
+
+    /// Apre un risultato sul punto in cui c'è la parola, nel testo o nell'inchiostro.
+    func reveal(_ query: String, in page: Page) {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty, !page.displayTitle.localizedCaseInsensitiveContains(q) else { return }
+        if let block = page.sortedBlocks.first(where: { $0.text.localizedCaseInsensitiveContains(q) }) { scrollTarget = block.id } else { InkText.shared.reveal(q, in: page.id) }
+    }
 }
 
 extension PadStore: DatabaseHost {
@@ -1132,17 +1233,124 @@ extension PadStore {
 
 #if DEBUG
 extension PadStore {
+    /// "-attivita-prova": lo stesso elenco di attività inventato del modello del Mac.
+    func fillTasksDemo(_ page: Page) {
+        func options(_ list: [(String, String)]) -> [SelectOption] { list.map { SelectOption(id: $0.0, name: $0.0, color: $0.1) } }
+        let status = PropertyDef(id: "stato", name: "Stato", type: .status, options: options([("Da fare", "default"), ("In corso", "blue"), ("Fatto", "green")]))
+        let due = PropertyDef(id: "scadenza", name: "Scadenza", type: .date)
+        let priority = PropertyDef(id: "priorita", name: "Priorità", type: .select, options: options([("Alta", "red"), ("Media", "yellow"), ("Bassa", "green")]))
+        let kind = PropertyDef(id: "tipo", name: "Tipo", type: .multiSelect, options: options([("Lavoro", "blue"), ("Personale", "purple"), ("Studio", "orange"), ("Casa", "brown")]))
+        var board = DBView(name: "Per stato", layout: .board)
+        board.groupBy = status.id
+        board.sorts = [ViewSort(propertyID: due.id)]
+        var table = DBView(name: "Tutte le attività", layout: .table)
+        table.sorts = board.sorts
+        var calendar = DBView(name: "Calendario", layout: .calendar)
+        calendar.dateProperty = due.id
+        fillDatabase(page, layout: .table, sampleRows: false)
+        page.icon = "sf:checklist:green"
+        page.schema = DatabaseSchema(properties: [PropertyDef(id: "title", name: "Nome", type: .title), status, due, priority, kind], views: [board, table, calendar])
+        let rows: [(String, String, String, Int, String, String)] = [
+            ("Preparare la presentazione", "sf:chart.bar:blue", "In corso", 1, "Alta", "Lavoro"),
+            ("Rispondere alle email", "sf:envelope:blue", "Da fare", -1, "Media", "Lavoro"),
+            ("Fare la spesa", "sf:cart:green", "Da fare", 0, "Bassa", "Casa"),
+            ("Ripassare il capitolo 3", "sf:books.vertical:brown", "Da fare", 3, "Media", "Studio"),
+            ("Prenotare il dentista", "sf:cross.case:red", "Fatto", -3, "Bassa", "Personale"),
+        ]
+        for (index, row) in rows.enumerated() {
+            let item = Page(title: row.0, sortIndex: Double(index))
+            item.icon = row.1
+            context.insert(item)
+            item.parent = page
+            item.propertyValues = ["stato": PropertyValue(options: [row.2]), "priorita": PropertyValue(options: [row.4]), "tipo": PropertyValue(options: [row.5]),
+                                   "scadenza": PropertyValue(date: Calendar.current.date(byAdding: .day, value: row.3, to: Calendar.current.startOfDay(for: Date())))]
+        }
+    }
+
+    /// "-righe-prova": venti righe già scritte, per provare il cursore in fondo alla pagina.
+    func fillLinesDemo(_ page: Page) {
+        page.sortedBlocks.first?.text = "Riga 1"
+        for line in 2...20 { insertBlock(after: page.sortedBlocks.last, text: "Riga \(line)") }
+    }
+
+    /// "-tabelle-prova": una tabella, una bacheca e un calendario dentro la pagina, con una riga di testo sotto ognuno.
+    func fillInlineDemo(_ page: Page) {
+        // Il calendario è alto: va da solo in una pagina che lo nomina.
+        let all: [(ViewLayout, String)] = page.title.contains("calendario") ? [(.calendar, "calendario")] : page.title.contains("schede") ? [(.board, "schede")] : [(.table, "tabella"), (.board, "bacheca")]
+        for (layout, name) in all {
+            let database = Page(title: "Prova \(name)")
+            context.insert(database)
+            database.parent = page
+            if name == "schede" { fillTasksDemo(database) } else { fillDatabase(database, layout: layout, sampleRows: true) }
+            insertBlock(after: page.sortedBlocks.last, kind: .database).linkedPageID = database.id
+            insertBlock(after: page.sortedBlocks.last, text: "Sotto \(name)")
+        }
+    }
+
     func seedStudyDemo() {
-        let name = "Analisi 1 (prova)"
-        let subject = subjects().first { $0.name == name } ?? subjects().first ?? {
-            let s = createSubject()
+        /// La pagina con quel titolo, creata se manca.
+        func topic(_ title: String, _ icon: String, _ status: TopicStatus, _ text: String) -> UUID {
+            let page = allPages().first { $0.title == title && !$0.isEffectivelyTrashed } ?? {
+                let made = createPage(in: nil, rootPages: [])
+                made.title = title
+                made.icon = icon
+                made.sortedBlocks.first?.text = text
+                return made
+            }()
+            page.topicStatus = status
+            return page.id
+        }
+        func seed(_ name: String, _ color: String, exam days: Int, cfu: Int, _ topics: [UUID]) -> Subject {
+            let s = subjects().first { $0.name == name } ?? createSubject()
             s.name = name
-            s.examDate = Calendar.current.date(byAdding: .day, value: 12, to: Date())
-            s.cfu = 9
-            s.colorID = "blue"
-            let pages = allPages().filter { ["Solo testo", "Solo equazioni", "Solo tabella"].contains($0.title) && !$0.isEffectivelyTrashed }
-            s.pageIDs = pages.map(\.id)
-            pages.first?.topicStatus = .studied
+            s.examDate = Calendar.current.date(byAdding: .day, value: days, to: Date())
+            s.cfu = cfu
+            s.colorID = color
+            s.pageIDs = topics
+            return s
+        }
+        // La materia di prova delle versioni precedenti, rimasta senza argomenti.
+        for old in subjects() where old.name == "Analisi 1 (prova)" { context.delete(old) }
+        let name = "Analisi matematica"
+        let subject = seed(name, "blue", exam: 24, cfu: 9, [
+            topic("Limiti e continuità", "sf:function:purple", .mastered, "Una funzione è continua in un punto se il limite coincide con il valore della funzione."),
+            topic("Integrali", "sf:sum:purple", .notUnderstood, "Integrale definito, primitive e teorema fondamentale del calcolo."),
+            topic("Derivate", "sf:chart.line.uptrend.xyaxis:blue", .studied, "La derivata è il limite del rapporto incrementale."),
+            topic("Serie numeriche", "sf:number:orange", .toStudy, "Criteri di convergenza.")])
+        _ = seed("Storia", "orange", exam: 45, cfu: 6, [
+            topic("Lezione di storia", "sf:building.columns:brown", .studied, "Nel 476 d.C. cade l'Impero romano d'Occidente."),
+            topic("Il Rinascimento", "sf:paintpalette:red", .toStudy, "Arte e politica nelle corti italiane.")])
+        _ = seed("Informatica", "green", exam: 60, cfu: 6, [
+            topic("Algoritmi di ordinamento", "sf:arrow.up.arrow.down:green", .mastered, "Quicksort, mergesort e complessità."),
+            topic("Strutture dati", "sf:square.stack.3d.up:blue", .studied, "Pile, code, alberi e grafi.")])
+        // Una cartella con dentro due pagine e un'altra cartella, per provare la barra laterale.
+        if !allPages().contains(where: { $0.title == "Scuola" && !$0.isEffectivelyTrashed }) {
+            func folder(_ title: String, in parent: Page?) -> Page {
+                let made = createPage(in: parent, rootPages: [], addLink: false)
+                made.title = title
+                made.isFolder = true
+                return made
+            }
+            func note(_ title: String, _ icon: String, in parent: Page) {
+                let made = createPage(in: parent, rootPages: [], addLink: false)
+                made.title = title
+                made.icon = icon
+            }
+            let school = folder("Scuola", in: nil)
+            note("Compiti", "sf:checklist:green", in: school)
+            note("Orario", "sf:calendar:red", in: school)
+            note("Esercizi svolti", "sf:pencil:gray", in: folder("Matematica", in: school))
+            allPages().first { $0.title == "Derivate" }?.isFavorite = true
+        }
+        // I materiali ripartono da capo a ogni avvio: le prove trovano sempre le stesse carte da ripassare.
+        for old in materials(of: subject) { context.delete(old) }
+        do {
+            let s = subject
+            let exam = StudyItem(kind: "simulation", text: "", pageID: nil, blockID: nil)
+            exam.subjectID = s.id
+            exam.title = "Simulazione di Analisi"
+            exam.encode(ExamSimulation(minutes: 90, exam: "## Esercizio 1\nStudia la funzione $f(x) = x e^{-x}$.\n## Esercizio 2\nCalcola $\\int_0^1 x^2 dx$.", solutions: "La funzione ha un massimo in $x = 1$.\n\nL'integrale vale $1/3$."))
+            context.insert(exam)
             let cards = StudyItem(kind: "flashcards", text: "", pageID: nil, blockID: nil)
             cards.subjectID = s.id
             cards.title = "Limiti e derivate"
@@ -1157,9 +1365,8 @@ extension PadStore {
             exercises.title = "Esercizi sulle derivate"
             exercises.encode([Exercise(text: "Deriva $f(x) = x^2 \\sin x$.", solution: "Regola del prodotto:\n$$f'(x) = 2x \\sin x + x^2 \\cos x$$")])
             for item in [cards, quiz, exercises] { context.insert(item) }
-            save()
-            return s
-        }()
+        }
+        save()
         route = ProcessInfo.processInfo.arguments.contains("-materia") ? .subject(subject.id) : .study
     }
 }

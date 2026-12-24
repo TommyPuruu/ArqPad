@@ -202,6 +202,8 @@ nonisolated struct QuizSet: Codable {
     var questions: [QuizQuestion]
     var lastScore: Int?
     var bestScore: Int?
+    /// Domande sbagliate l'ultima volta: il tutor sa da dove ripartire.
+    var lastWrong: [UUID]?
 }
 
 nonisolated struct Exercise: Codable, Identifiable {
@@ -234,13 +236,13 @@ extension StudyItem {
         case .flashcards:
             let cards = decode([Flashcard].self) ?? []
             let due = cards.filter(\.isDue).count
-            return "\(cards.count) carte" + (due > 0 ? " · \(due) da ripassare" : " · tutte ripassate")
+            return StudyText.count(cards.count, "carta", "carte") + (due > 0 ? " · \(due) da ripassare" : " · tutte ripassate")
         case .quiz:
             let set = decode(QuizSet.self)
             let n = set?.questions.count ?? 0
-            return "\(n) domande" + (set?.lastScore.map { " · ultimo risultato \($0)/\(n)" } ?? "")
+            return StudyText.count(n, "domanda", "domande") + (set?.lastScore.map { " · ultimo risultato \($0)/\(n)" } ?? "")
         case .exercises:
-            return "\(decode([Exercise].self)?.count ?? 0) esercizi"
+            return StudyText.count(decode([Exercise].self)?.count ?? 0, "esercizio", "esercizi")
         case .simulation:
             return "\(decode(ExamSimulation.self)?.minutes ?? 0) minuti"
         default:

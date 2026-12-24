@@ -42,6 +42,8 @@ struct PadPageView: View {
     @State private var pinch: CGFloat = 1
     @State private var pinchPoint: CGPoint = .zero
     @State private var pageOrigin: CGPoint = .zero
+    /// La barra laterale si è chiusa per la penna: alla fine si riapre.
+    @State private var reopenSidebar = false
     private static let zoomRange: ClosedRange<CGFloat> = 1...4
     /// Larghezza del foglio con l'inchiostro: quella dell'iPad (A16) in verticale a schermo intero.
     nonisolated static let sheetWidth: CGFloat = 820
@@ -147,6 +149,7 @@ struct PadPageView: View {
                             PadColumns(items: item.columns, locked: page.isLocked)
                         }
                     }
+                    .background { ListenHighlight(block: item.id, color: PadAccent.color) }
                     // Trova nella pagina: i blocchi trovati in giallo chiaro, quello attuale più acceso.
                     .background {
                         let ids = [item.id] + item.columns.map(\.id)
@@ -163,6 +166,9 @@ struct PadPageView: View {
                             : (item.columns.contains { store.slash?.blockID == $0.id || store.mention?.blockID == $0.id } ? 1 : 0))
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { store.textHeight = $0 }
+            // I menu "/" e "@" dell'ultima riga scendono sopra lo spazio per scrivere: il tocco è loro, non della pagina.
+            .zIndex(1)
             if !page.isLocked && !page.isDatabase && !page.isFolder {
                 writingArea
             }
@@ -185,13 +191,24 @@ struct PadPageView: View {
             .scaleEffect(pinch, anchor: .topLeading)
             .offset(x: pinchPoint.x * (1 - pinch), y: pinchPoint.y * (1 - pinch))
             .modifier(PadZoomLayout(zoom: zoom * fit, width: sheetMode ? Self.sheetWidth : viewportWidth))
+            // Riascoltando una registrazione, i tratti scritti in quel momento si accendono (sotto la tela, che lascia passare il dito).
+            .overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    InkHitLayer(page: page, color: PadAccent.color)
+                    InkListenLayer(page: page, color: PadAccent.color)
+                    if !page.isLocked, !page.isDatabase, !page.isFolder { InkEqualsLayer(data: page.inkData) { store.offer(in: page) } }
+                }
+                    .offset(x: pageOrigin.x + sideMargin, y: pageOrigin.y + 20)
+                    .scaleEffect(zoom * fit, anchor: .topLeading)
+                    .opacity(pinch == 1 ? 1 : 0)
+            }
             // Inchiostro della penna sopra tutto, anche sopra il testo, nei margini e nei fogli vuoti. Nessun effetto di
             // SwiftUI sopra la tela (né zoom né pizzico): con la Apple Pencil il tratto in corso compariva spostato.
             .overlay(alignment: .topLeading) {
                 if !page.isDatabase && !page.isFolder {
                     PadPageInk(page: page, active: store.inkMode && !page.isLocked, store: store,
                                origin: CGPoint(x: pageOrigin.x + sideMargin, y: pageOrigin.y + 20), scale: zoom * fit, pinch: pinch,
-                               pinchPoint: pinchPoint, toolsVersion: PadPenSettings.shared.version)
+                               pinchPoint: pinchPoint)
                 }
             }
             // Foglio più stretto della finestra: al centro.
@@ -207,22 +224,42 @@ struct PadPageView: View {
                 })
             }
         }
-        .overlay(alignment: .bottom) {
-            if store.sidebarHidden && zoom > 1.01 && pinch == 1 {
-                Button {
-                    withAnimation(.snappy) { zoom = 1 }
-                } label: {
-                    Label("\(Int((zoom * 100).rounded()))%", systemImage: "arrow.down.right.and.arrow.up.left")
-                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+        .overlay(alignment: .top) {
+            // Una formula selezionata con il lazo diventa un grafico.
+            if store.inkMode, !store.selectedInk.isEmpty {
+                Button { store.makeGraph(from: store.selectedInk, in: page) } label: {
+                    Label("Crea grafico", systemImage: BlockKind.graph.symbol).fontWeight(.semibold).foregroundStyle(Look.onAccent)
                 }
-                .buttonStyle(.glass)
-                .padding(.bottom, 16)
-                .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                .accessibilityHint("Torna alla dimensione normale")
+                    .buttonStyle(.glassProminent).tint(Look.accent).controlSize(.large)
+                    .padding(.top, 12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
+        }
+        .animation(.snappy, value: store.selectedInk.isEmpty)
+        .overlay(alignment: .bottom) {
+            // Sopra la barra di scrittura, uno accanto all'altro se servono tutti e due.
+            HStack(spacing: 10) {
+                if !store.inkMode {
+                    ListenPill(page: page, blockID: store.focusedBlock) { AudioNotes.shared.caret }
+                }
+                if store.sidebarHidden && zoom > 1.01 && pinch == 1 {
+                    Button {
+                        withAnimation(.snappy) { zoom = 1 }
+                    } label: {
+                        Label("\(Int((zoom * 100).rounded()))%", systemImage: "arrow.down.right.and.arrow.up.left")
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    }
+                    .buttonStyle(.glass)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .accessibilityHint("Torna alla dimensione normale")
+                }
+            }
+            // Lo spazio della barra è già nel margine sicuro qui sotto.
+            .padding(.bottom, canWrite ? 2 : 16)
         }
         .onChange(of: store.sidebarHidden) { _, hidden in
             guard !hidden else { return }
+            reopenSidebar = false
             zoom = 1
             pinch = 1
             if let scroll = PadPDFExport.scrollView { PadScrollReset.backToNormal(scroll) }
@@ -231,6 +268,13 @@ struct PadPageView: View {
             if store.findQuery != nil { PadFindBar(matches: findMatches ?? []) }
         }
         .onDisappear { store.findQuery = nil }
+        .onChange(of: InkText.shared.target?.page, initial: true) { _, target in
+            guard target == page.id else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                withAnimation(.snappy) { proxy.scrollTo(InkHitLayer.anchor, anchor: .center) }
+            }
+        }
         .onChange(of: store.scrollTarget, initial: true) { _, target in
             guard let target, let block = store.block(with: target), block.page?.id == page.id else { return }
             // Il blocco dentro una colonna si raggiunge scorrendo al gruppo che lo contiene.
@@ -244,23 +288,41 @@ struct PadPageView: View {
         }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        // Il testo e l'inchiostro non finiscono mai sotto la barra, e passando alla penna la pagina non si muove.
+        .safeAreaPadding(.bottom, canWrite ? WriteBarSize.reserved : 0)
         .onGeometryChange(for: CGSize.self) { $0.size } action: {
             viewportHeight = $0.height; viewportWidth = $0.width
             #if DEBUG
             PadInkLog.write("FINESTRA \($0) barra=\(!store.sidebarHidden)")
             #endif
         }
+        .overlay(alignment: .bottom) {
+            if showWriteBar {
+                // Il menu dei blocchi e quello delle menzioni si aprono sotto il cursore: la barra non deve coprirli.
+                let covered = store.slash != nil || store.mention != nil
+                PadWriteBar(page: page, startPen: startPen)
+                    .opacity(covered ? 0 : 1).allowsHitTesting(!covered).accessibilityHidden(covered)
+                    .animation(.smooth(duration: 0.15), value: covered)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+            } else if canWrite {
+                PadPenBar { withAnimation(.snappy) { store.inkMode = false } }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+            }
+        }
         .scrollDismissesKeyboard(.interactively)
         // Mentre si scrive a mano niente barra di scorrimento: sul bordo destro si può afferrare e
         // catturava la penna (una striscia dove non si riusciva a scrivere).
         .scrollIndicators(store.inkMode ? .hidden : .automatic)
         // A schermo intero la barra non mostra il titolo, come Note.
-        .navigationTitle(store.sidebarHidden ? "" : page.displayTitle)
+        .navigationTitle(page.displayTitle)
+        // Il titolo è già grande in cima alla pagina.
+        .toolbar(removing: .title)
         .toolbarRole(.editor)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .onChange(of: titleFocused) { _, focused in if focused { store.focus(nil) } }
-        .onDisappear { store.inkMode = false }
+        .onDisappear { store.inkMode = false; penEnded(); store.selectedInk = [] }
+        .onChange(of: store.inkMode) { _, on in if !on { penEnded() } }
         #if DEBUG
         .task {
             // Prova: "-esporta-pdf" esporta la pagina aperta poco dopo averla aperta.
@@ -386,32 +448,31 @@ struct PadPageView: View {
     private var sideMargin: CGFloat { sheetMode ? 64 : horizontalSizeClass == .compact ? 20 : store.sidebarHidden ? 64 : 36 }
 
     private var canWrite: Bool { !page.isLocked && !page.isDatabase && !page.isFolder }
+    /// Con la penna in mano c'è la barra della penna al suo posto.
+    private var showWriteBar: Bool { canWrite && !store.inkMode }
 
-    /// Uno strumento della barra al centro, scelto in "Personalizza barra strumenti".
-    @ViewBuilder
-    private func barButton(_ tool: PadBarTool) -> some View {
-        switch tool.id {
-        case "formato":
-            Menu {
-                Section("Stile del blocco") {
-                    ForEach(PadPageView.styleKinds, id: \.self) { kind in
-                        Button { store.insertFromToolbar(kind, in: page) } label: { Label(kind.title, systemImage: kind.symbol) }
-                    }
-                }
-            } label: { Label(tool.title, systemImage: tool.symbol) }
-        case "allega":
-            Menu {
-                ForEach(PadPageView.attachKinds, id: \.self) { kind in
-                    Button { store.insertFromToolbar(kind, in: page) } label: { Label(kind.title, systemImage: kind.symbol) }
-                }
-            } label: { Label(tool.title, systemImage: tool.symbol) }
-        case "pdf":
-            Button { PadPDFExport.share(page, store: store) } label: { Label(tool.title, systemImage: tool.symbol) }
-        default:
-            Button {
-                if let kind = tool.kind { store.insertFromToolbar(kind, in: page) }
-            } label: { Label(tool.title, systemImage: tool.symbol) }
+    /// Penna dal pulsante: la barra laterale si chiude per lasciare spazio e torna alla fine.
+    /// Se invece si comincia toccando la pagina con la penna, la pagina non si muove sotto la mano.
+    private func startPen() {
+        titleFocused = false
+        store.focus(nil)
+        guard !store.sidebarHidden else {
+            withAnimation(.snappy) { store.inkMode = true }
+            return
         }
+        // Prima si chiude la barra laterale, poi si apre la barra della penna: insieme, la pagina si muoveva due volte.
+        reopenSidebar = true
+        withAnimation(.snappy) { store.sidebarHidden = true } completion: {
+            // Nel frattempo la barra può essere stata riaperta, o la pagina chiusa.
+            guard reopenSidebar else { return }
+            withAnimation(.snappy) { store.inkMode = true }
+        }
+    }
+
+    private func penEnded() {
+        guard reopenSidebar else { return }
+        reopenSidebar = false
+        withAnimation(.snappy) { store.sidebarHidden = false }
     }
 
     @ToolbarContentBuilder
@@ -438,13 +499,7 @@ struct PadPageView: View {
                 .contextMenu { PadNewBoardButton(parent: page.parent?.isDatabase == true ? nil : page.parent) }
             }
             }
-        // Centro: gli strumenti scelti in "…" → Personalizza barra strumenti
-        if canWrite, !PadBarSettings.shared.enabledTools.isEmpty {
-            ToolbarItemGroup(placement: .secondaryAction) {
-                ForEach(PadBarSettings.shared.enabledTools) { tool in barButton(tool) }
-            }
-        }
-        // Destra: griglia, penna, inserisci, condividi, altro
+        // Destra: griglia, condividi, altro e, mentre si scrive a mano, Fine
         if canWrite {
             ToolbarItem(placement: .primaryAction) {
                 // Sfondo: un tocco accende e spegne; tenendo premuto si sceglie tipo e dimensione.
@@ -480,34 +535,6 @@ struct PadPageView: View {
                     }
                 } primaryAction: {
                     setPaper(paper.isNone ? PaperStyle(raw: lastPaper) : .none)
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                // Penna: un tocco scrive con Apple Pencil su tutta la pagina; tenendo premuto, strumenti e colori.
-                Menu {
-                    Button { store.showPenSettings = true } label: {
-                        Label("Personalizza strumenti penna…", systemImage: "paintpalette")
-                    }
-                } label: {
-                    Label(store.inkMode ? "Smetti di scrivere a mano" : "Scrivi a mano sulla pagina",
-                          systemImage: store.inkMode ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle")
-                } primaryAction: {
-                    titleFocused = false
-                    store.focus(nil)
-                    withAnimation(.snappy) { store.inkMode.toggle() }
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                        ForEach(store.slashSections(for: "").filter { $0.title != "Suggerimenti" && $0.title != "Colori" }, id: \.title) { section in
-                            Section(section.title) {
-                                ForEach(section.kinds, id: \.self) { kind in
-                                    Button { store.insertFromToolbar(kind, in: page) } label: { Label(kind.title, systemImage: kind.symbol) }
-                                }
-                            }
-                        }
-                } label: {
-                    Label("Inserisci", systemImage: "plus.circle")
                 }
             }
         }
@@ -579,8 +606,7 @@ struct PadPageView: View {
         }
     }
 
-    static let styleKinds: [BlockKind] = [.heading1, .heading2, .heading3, .text, .bullet, .numbered, .quote, .code, .toggle, .callout]
-    static let attachKinds: [BlockKind] = [.image, .video, .audio, .recording, .pdf, .file, .bookmark, .embed, .map, .equation]
+    static let attachKinds: [BlockKind] = [.image, .video, .audio, .recording, .pdf, .file, .bookmark, .embed, .map, .equation, .graph]
 }
 
 /// Cerca nelle pagine dalla barra, come il campo Cerca di Note a schermo intero.
@@ -588,16 +614,7 @@ struct PadToolbarSearch: View {
     @Environment(PadStore.self) private var store
     @State private var query = ""
     @FocusState private var focused: Bool
-
-    private var results: [Page] {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return [] }
-        return store.allPages()
-            .filter { !$0.isEffectivelyTrashed && !$0.isTeamspace && $0.displayTitle.localizedCaseInsensitiveContains(q) }
-            .sorted { ($0.lastOpenedAt ?? $0.updatedAt) > ($1.lastOpenedAt ?? $1.updatedAt) }
-            .prefix(12)
-            .map { $0 }
-    }
+    @State private var results: [Page] = []
 
     var body: some View {
         HStack(spacing: 8) {
@@ -605,7 +622,7 @@ struct PadToolbarSearch: View {
             TextField("Cerca", text: $query)
                 .focused($focused)
                 .submitLabel(.search)
-                .onSubmit { if let first = results.first { open(first) } }
+                .onSubmit { if let first = store.find(query, limit: 12).first { open(first) } }
             if !query.isEmpty {
                 Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.plain)
@@ -614,9 +631,14 @@ struct PadToolbarSearch: View {
         }
         .padding(.horizontal, 12)
         .frame(width: 240, height: 36)
+        .onChange(of: focused) { _, on in if on { InkText.shared.refresh(store.context.container) } }
+        .task(id: "\(query)|\(InkText.shared.remaining)") {
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled { results = store.find(query, limit: 12) }
+        }
         .popover(isPresented: Binding(get: { focused && !results.isEmpty }, set: { if !$0 { focused = false } })) {
             List(results, id: \.id) { page in
-                Button { open(page) } label: { PadPageLabel(page: page, showPath: true) }
+                Button { open(page) } label: { PadPageLabel(page: page, showPath: true, query: query) }
                     .foregroundStyle(.primary)
             }
             .listStyle(.plain)
@@ -625,6 +647,7 @@ struct PadToolbarSearch: View {
     }
 
     private func open(_ page: Page) {
+        store.reveal(query, in: page)
         query = ""
         focused = false
         store.open(page)
@@ -661,7 +684,8 @@ enum PadExport {
             case .todo: lines.append(indent + (block.isChecked ? "- [x] " : "- [ ] ") + text)
             case .quote, .callout: lines.append("> " + text)
             case .code: lines.append("```" + block.language + "\n" + block.text + "\n```")
-            case .equation: lines.append("$$\n" + block.text + "\n$$")
+            case .equation: lines.append("$$\n" + Typst.tex(block.text) + "\n$$")
+            case .graph: lines.append("```grafico\n" + block.text + "\n```")
             case .divider: lines.append("---")
             case .table:
                 let rows = block.table.rows

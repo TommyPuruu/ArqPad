@@ -6,6 +6,7 @@ import UIKit
 // MARK: - Scheda (bacheca, galleria)
 
 struct PadRowCard: View {
+    @Environment(\.databaseIsInline) private var isInline
     let controller: DatabaseController
     let row: Page
     var showCover = false
@@ -23,10 +24,18 @@ struct PadRowCard: View {
                         .foregroundStyle(row.title.isEmpty ? .tertiary : .primary)
                         .lineLimit(3)
                 }
-                ForEach(props) { property in
-                    if !controller.resolver.value(row, property).isEmpty {
-                        PadCellValue(row: row, property: property, controller: controller, wrap: true, size: 14)
+                // Prima i valori scritti, poi le etichette tutte insieme.
+                let filled = props.filter { !controller.resolver.value(row, $0).isEmpty }
+                // Dentro una pagina restano una sotto l'altra come sempre: la scheda non cambia altezza.
+                ForEach(isInline ? filled : filled.filter { !$0.type.isLabel }) { property in
+                    PadCellValue(row: row, property: property, controller: controller, wrap: true, size: isInline ? 14 : 15, quiet: true)
+                }
+                let labels = isInline ? [] : filled.filter(\.type.isLabel)
+                if !labels.isEmpty {
+                    PadWrapLayout(spacing: 5) {
+                        ForEach(labels) { PadCellValue(row: row, property: $0, controller: controller, wrap: true, size: 15) }
                     }
+                    .padding(.top, 2)
                 }
             }
             .padding(12)
@@ -35,7 +44,6 @@ struct PadRowCard: View {
         .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
         .clipShape(.rect(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color(.separator), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
         .contentShape(.rect(cornerRadius: 14))
         .onTapGesture { controller.open(row) }
         .draggable(row.id.uuidString)
@@ -79,31 +87,36 @@ struct PadCardCover: View {
 
 struct PadBoardLayout: View {
     let controller: DatabaseController
+    @Environment(\.databaseIsInline) private var isInline
+    @State private var available: CGFloat = 0
 
     var body: some View {
         let view = controller.activeView
         let resolver = controller.resolver
         let property = resolver.schema.property(view.groupBy)
         let subProperty = resolver.schema.property(view.subGroupBy)
-        if let groups = resolver.groups(controller.rows, by: view.groupBy, view: view) {
+        if let all = resolver.groups(controller.rows, by: view.groupBy, view: view) {
+            let groups = all.filter { !view.hiddenGroups.contains($0.id) && !(view.hideEmptyGroups && $0.rows.isEmpty) }
+            let width = isInline ? 264 : boardColumnWidth(available: available, count: groups.count, spacing: 16)
             ScrollView(.horizontal) {
                 if let subProperty, let subgroups = resolver.groups(controller.rows, by: subProperty.id, view: view) {
                     // Sottogruppi come sul Mac: una fascia per ogni valore, con le colonne dentro.
                     VStack(alignment: .leading, spacing: 18) {
                         ForEach(subgroups.filter { !(view.hideEmptyGroups && $0.rows.isEmpty) }) { sub in
-                            PadBoardSwimlane(controller: controller, sub: sub, subProperty: subProperty, property: property)
+                            PadBoardSwimlane(controller: controller, sub: sub, subProperty: subProperty, property: property, width: width)
                         }
                     }
                     .padding(.vertical, 8)
                 } else {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(groups.filter { !view.hiddenGroups.contains($0.id) && !(view.hideEmptyGroups && $0.rows.isEmpty) }) { group in
-                            PadBoardColumn(controller: controller, group: group, property: property)
+                    HStack(alignment: .top, spacing: 16) {
+                        ForEach(groups) { group in
+                            PadBoardColumn(controller: controller, group: group, property: property, width: width)
                         }
                     }
                     .padding(.vertical, 8)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
         } else {
             PadLayoutHint(text: "Scegli una proprietà per raggruppare la bacheca.", controller: controller)
         }
@@ -116,6 +129,7 @@ struct PadBoardSwimlane: View {
     let sub: DatabaseResolver.Group
     let subProperty: PropertyDef
     let property: PropertyDef?
+    let width: CGFloat
     @State private var collapsed = false
 
     var body: some View {
@@ -126,21 +140,16 @@ struct PadBoardSwimlane: View {
                 HStack(spacing: 8) {
                     Image(systemName: "chevron.right").font(.footnote.weight(.bold))
                         .rotationEffect(.degrees(collapsed ? 0 : 90)).foregroundStyle(.tertiary)
-                    if let color = sub.color {
-                        PadOptionChip(option: SelectOption(name: sub.title, color: color), isStatus: subProperty.type == .status)
-                    } else {
-                        Text(sub.title).font(.headline)
-                    }
-                    Text("\(sub.rows.count)").foregroundStyle(.tertiary)
+                    GroupTitle(title: sub.title, color: sub.color.map { PadOptionColor.dot($0) }, count: sub.rows.count)
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             if !collapsed {
-                HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .top, spacing: 16) {
                     ForEach(columns.filter { !view.hiddenGroups.contains($0.id) && !(view.hideEmptyGroups && $0.rows.isEmpty) }) { group in
-                        PadBoardColumn(controller: controller, group: group, property: property,
+                        PadBoardColumn(controller: controller, group: group, property: property, width: width,
                                        extra: sub.assign.map { (subProperty, $0) })
                     }
                 }
@@ -154,6 +163,7 @@ struct PadBoardColumn: View {
     let controller: DatabaseController
     let group: DatabaseResolver.Group
     let property: PropertyDef?
+    let width: CGFloat
     /// Valore del sottogruppo da dare alle pagine nuove o trascinate qui.
     var extra: (PropertyDef, PropertyValue)? = nil
     @State private var targeted = false
@@ -161,12 +171,7 @@ struct PadBoardColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                if let color = group.color {
-                    PadOptionChip(option: SelectOption(name: group.title, color: color), isStatus: property?.type == .status)
-                } else {
-                    Text(group.title).font(.headline)
-                }
-                Text("\(group.rows.count)").foregroundStyle(.tertiary)
+                GroupTitle(title: group.title, color: group.color.map { PadOptionColor.dot($0) }, count: group.rows.count)
                 Spacer()
             }
             .frame(minHeight: 32)
@@ -182,9 +187,9 @@ struct PadBoardColumn: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(8)
-        .frame(width: 280)
-        .background(targeted ? Color.accentColor.opacity(0.12) : Color(.quaternarySystemFill).opacity(0.5), in: .rect(cornerRadius: 14))
+        .padding(.vertical, 8)
+        .frame(width: width)
+        .background { RoundedRectangle(cornerRadius: 16).fill(targeted ? Look.selection : .clear).padding(-7) }
         // Si trascina una scheda in un'altra colonna, come sul Mac.
         .dropDestination(for: String.self) { items, _ in
             guard let text = items.first, let id = UUID(uuidString: text),
@@ -231,7 +236,7 @@ struct PadListLayout: View {
                         Spacer(minLength: 12)
                         ForEach(props) { property in
                             if !resolver.value(row, property).isEmpty {
-                                PadCellValue(row: row, property: property, controller: controller, size: 14).fixedSize()
+                                PadCellValue(row: row, property: property, controller: controller, size: 15, quiet: !property.type.isLabel).fixedSize()
                             }
                         }
                     }
@@ -321,11 +326,7 @@ struct PadCalendarLayout: View {
         let events = showApple && apple.canRead ? apple.events(from: days.first!, to: cal.date(byAdding: .day, value: 1, to: days.last!)!) : []
         VStack(spacing: 0) {
             HStack {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(month.formatted(.dateTime.month(.wide).locale(Locale(identifier: "it_IT"))).capitalized)
-                        .font(.title.bold())
-                    Text(month.formatted(.dateTime.year())).font(.title).foregroundStyle(.secondary)
-                }
+                MonthTitle(month: month)
                 Spacer()
                 Menu {
                     Toggle(isOn: Binding(get: { showApple }, set: { _ in toggleShow() })) {
@@ -337,11 +338,15 @@ struct PadCalendarLayout: View {
                     Divider()
                     Button { apple.openCalendarApp(at: month) } label: { Label("Apri Calendario", systemImage: "arrow.up.forward.app") }
                 } label: {
-                    Label("Calendario di Apple", systemImage: showApple || syncApple ? "calendar.badge.checkmark" : "calendar")
+                    // Se non c'è posto per il nome resta l'icona: il mese non va mai a capo.
+                    let symbol = showApple || syncApple ? "calendar.badge.checkmark" : "calendar"
+                    ViewThatFits(in: .horizontal) {
+                        ViewTabLabel(name: "Calendario di Apple", symbol: symbol, isActive: showApple || syncApple).fixedSize()
+                        ToolbarIcon(symbol: symbol, isActive: showApple || syncApple)
+                    }
                 }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .fixedSize()
+                .buttonStyle(.plain)
+                .accessibilityLabel("Calendario di Apple")
                 ControlGroup {
                     Button { shift(-1) } label: { Image(systemName: "chevron.left") }
                     Button("Oggi") { controller.calendarMonth = cal.date(from: cal.dateComponents([.year, .month], from: Date()))! }
@@ -351,6 +356,7 @@ struct PadCalendarLayout: View {
                 .fixedSize()
             }
             .padding(.vertical, 12)
+            .padding(.bottom, 3)
             if (showApple || syncApple) && !apple.canRead {
                 HStack(spacing: 10) {
                     Image(systemName: "lock.fill").foregroundStyle(.secondary)
@@ -374,7 +380,7 @@ struct PadCalendarLayout: View {
             }
             HStack(spacing: 0) {
                 ForEach(["lun", "mar", "mer", "gio", "ven", "sab", "dom"], id: \.self) { day in
-                    Text(day.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(day).font(Look.sideHeader).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 10)
                 }
             }
@@ -469,15 +475,10 @@ struct PadDayCell: View {
     private let limit = 3
 
     var body: some View {
-        let isToday = Calendar.current.isDateInToday(day)
         VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Spacer()
-                Text("\(Calendar.current.component(.day, from: day))")
-                    .font(.subheadline.weight(isToday ? .bold : .medium))
-                    .foregroundStyle(isToday ? .white : (inMonth ? Color.primary : Color(.tertiaryLabel)))
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(isToday ? Color.red : .clear))
+                DayNumber(day: day, inMonth: inMonth)
             }
             ForEach(items.prefix(limit), id: \.id) { row in
                 PadCalendarChip(controller: controller, row: row, dateProperty: dateProperty)
@@ -492,7 +493,7 @@ struct PadDayCell: View {
         }
         .padding(4)
         .frame(minHeight: 112, alignment: .topLeading)
-        .background(targeted ? Color.accentColor.opacity(0.2) : (inMonth ? .clear : Color(.quaternarySystemFill).opacity(0.5)))
+        .background(targeted ? Look.accent.opacity(0.2) : (inMonth ? .clear : Color(.quaternarySystemFill).opacity(0.5)))
         .overlay(Rectangle().stroke(Color(.separator).opacity(0.7), lineWidth: 0.5))
         .contentShape(Rectangle())
         // Doppio tocco su un giorno: nuova pagina in quella data, come il doppio clic sul Mac.
@@ -528,8 +529,8 @@ struct PadCalendarChip: View {
             .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 7).padding(.trailing, 4).padding(.vertical, 3)
-            .background(Color.accentColor.opacity(0.22), in: .rect(cornerRadius: 5))
-            .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 1).fill(Color.accentColor).frame(width: 2).padding(.vertical, 2) }
+            .background(Look.accent.opacity(0.22), in: .rect(cornerRadius: 5))
+            .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 1).fill(Look.accent).frame(width: 2).padding(.vertical, 2) }
             .contentShape(Rectangle())
             .onTapGesture { controller.open(row) }
             .draggable(row.id.uuidString)
@@ -616,8 +617,8 @@ struct PadTimelineLayout: View {
                     HStack(spacing: 0) {
                         ForEach(days, id: \.self) { day in
                             Text(day.formatted(.dateTime.day().month(.abbreviated).locale(Locale(identifier: "it_IT"))))
-                                .font(.caption2)
-                                .foregroundStyle(cal.isDateInToday(day) ? Color.red : .secondary)
+                                .font(.caption2.weight(cal.isDateInToday(day) ? .bold : .regular))
+                                .foregroundStyle(cal.isDateInToday(day) ? .primary : .secondary)
                                 .frame(width: dayWidth, height: 28)
                         }
                     }
@@ -666,7 +667,7 @@ struct PadChartLayout: View {
                         LineMark(x: .value("Gruppo", item.title), y: .value("Pagine", item.count)).symbol(.circle)
                     default:
                         BarMark(x: .value("Gruppo", item.title), y: .value("Pagine", item.count))
-                            .foregroundStyle(view.chartColorful ? PadOptionColor.dot(item.color) : Color.accentColor)
+                            .foregroundStyle(view.chartColorful ? PadOptionColor.dot(item.color) : Look.accent)
                     }
                 }
             }
@@ -761,7 +762,7 @@ struct PadFormLayout: View {
                         binding.wrappedValue.options = list
                     } label: {
                         PadOptionChip(option: option)
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(on ? Color.accentColor : .clear, lineWidth: 2))
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(on ? Look.accent : .clear, lineWidth: 2))
                     }
                     .buttonStyle(.plain)
                 }

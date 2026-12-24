@@ -15,6 +15,12 @@ nonisolated struct TranscriptWord: Codable, Hashable, Sendable {
 }
 
 extension Block {
+    /// Scritte fatte con la penna sopra un PDF: pagina → tratti, nelle misure della pagina (72 punti per pollice, origine in alto).
+    var pdfInk: [Int: Data] {
+        get { kind == .pdf ? transcriptData.flatMap { try? JSONDecoder().decode([Int: Data].self, from: $0) } ?? [:] : [:] }
+        set { transcriptData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
+    }
+
     var transcript: [TranscriptWord] {
         get { transcriptData.flatMap { try? JSONDecoder().decode([TranscriptWord].self, from: $0) } ?? [] }
         set { transcriptData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }

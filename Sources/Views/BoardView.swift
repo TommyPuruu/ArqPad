@@ -15,12 +15,17 @@ struct BoardView: View {
     @State private var size: CGSize = .zero
     @State private var settle: Task<Void, Never>?
     @State private var choosingImage = false
+    /// Finché non si sposta o si ingrandisce, la tela resta tutta in vista anche se la finestra cambia misura:
+    /// all'apertura la prima misura è ancora minuscola.
+    @State private var moved = false
 
     init(page: Page, workspace: Workspace) {
         self.page = page
         self.workspace = workspace
         _model = State(initialValue: BoardModel(page: page, context: workspace.context) { page.touch(); workspace.save() })
     }
+
+    private var choosing: Bool { !model.selection.isEmpty && model.editing == nil }
 
     private var origin: CGPoint { CGPoint(x: size.width / 2 - center.x * zoom, y: size.height / 2 - center.y * zoom) }
 
@@ -39,33 +44,47 @@ struct BoardView: View {
                     .allowsHitTesting(false)
             }
             BoardMouse(model: model, toBoard: board, pan: { dx, dy in
+                moved = true
                 move(to: CGPoint(x: center.x - dx / zoom, y: center.y - dy / zoom), zoom: zoom)
             }, magnify: { factor, p in
+                moved = true
                 let fixed = board(p), new = min(max(zoom * factor, Board.zoom.lowerBound), Board.zoom.upperBound)
                 // Il punto sotto il puntatore resta fermo.
                 move(to: CGPoint(x: fixed.x - (p.x - size.width / 2) / new, y: fixed.y - (p.y - size.height / 2) / new), zoom: new)
-            }, pasteImage: { add($0, name: "Immagine") }, tolerance: 8 / zoom)
+            }, pasteImage: { add($0, name: "Immagine") }, tolerance: 8 / zoom, ink: page.isLocked ? nil : page.inkData, toView: { r in
+                CGRect(x: r.minX * zoom + origin.x, y: r.minY * zoom + origin.y, width: r.width * zoom, height: r.height * zoom)
+            })
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .background(Theme.background)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { new in
-            let first = size == .zero
             size = new
-            if first { fit() } else { move(to: center, zoom: zoom) }
+            if moved { move(to: center, zoom: zoom) } else { fit() }
         }
-        .overlay(alignment: .top) { tools.padding(.top, 12) }
-        .overlay(alignment: .bottom) {
-            HStack(spacing: 10) {
-                if !model.selection.isEmpty, model.editing == nil, !page.isLocked { BoardSelectionBar(model: model) }
-                Menu("\(Int((zoom * 100).rounded()))%") {
-                    Button("Mostra tutto") { fit() }
-                    ForEach([0.25, 0.5, 1.0, 2.0], id: \.self) { z in Button("\(Int(z * 100))%") { move(to: center, zoom: z) } }
+        #if DEBUG
+        .task {
+            // Prova: "-forme <quale>" mette forme e linee in tutti gli stili.
+            let args = CommandLine.arguments
+            guard let i = args.firstIndex(of: "-forme"), i + 1 < args.count, model.items.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(1))
+            model.demoShapes(args[i + 1])
+            fit()
+        }
+        #endif
+        .overlay {
+            BoardBar(mode: page.isLocked ? .locked : choosing ? .selection : .add, symbol: choosing ? "slider.horizontal.3" : "plus", boardOnly: workspace.boardOnly,
+                     setBoardOnly: { workspace.setBoardOnly($0) },
+                     showsPanel: model.showsStyle && model.canStyle && model.editing == nil) {
+                if choosing {
+                    BoardSelectionTools(model: model)
+                } else {
+                    BoardInsertTools { moved = true; model.add($0, at: center, edit: $0 == .text) } addImage: { choosingImage = true }
                 }
-                .menuIndicator(.hidden).fixedSize().buttonStyle(.glass)
-            }
-            .padding(.bottom, 14)
+            } panel: { BoardStylePanel(model: model) } side: {} lead: { titleField } trail: { more }
         }
+        .ignoresSafeArea(edges: workspace.boardOnly ? .top : [])
+        .sheet(item: $model.graphEdit) { BoardGraphScreen(model: model, edit: $0).frame(minWidth: 820, idealWidth: 1060, minHeight: 560, idealHeight: 700) }
         .fileImporter(isPresented: $choosingImage, allowedContentTypes: [.image]) { result in
             if case .success(let url) = result { add(url) }
         }
@@ -78,6 +97,7 @@ struct BoardView: View {
         .onDisappear {
             model.endEditing()
             settle?.cancel()
+            workspace.setBoardOnly(false)
             if workspace.currentBoard === model { workspace.currentBoard = nil }
         }
     }
@@ -101,8 +121,11 @@ struct BoardView: View {
         var box = model.contentBounds
         if let data = page.inkData, let drawing = try? PKDrawing(data: data), !drawing.strokes.isEmpty { box = box.union(drawing.bounds) }
         guard !box.isNull, size.width > 0 else { move(to: .zero, zoom: 1); return }
-        let z = min(1, max(size.width - 80, 50) / max(box.width, 1), max(size.height - 160, 50) / max(box.height, 1))
-        move(to: CGPoint(x: box.midX, y: box.midY), zoom: max(z, Board.zoom.lowerBound))
+        // La riga sta in alto, la barra sul suo lato: il contenuto va al centro di quello che resta.
+        let bar = BarEdge.covered, top = bar.top
+        let free = CGSize(width: size.width - bar.left - bar.right - 80, height: size.height - top - bar.bottom - 60)
+        let z = max(min(1, max(free.width, 50) / max(box.width, 1), max(free.height, 50) / max(box.height, 1)), Board.zoom.lowerBound)
+        move(to: CGPoint(x: box.midX - (bar.left - bar.right) / 2 / z, y: box.midY - (top - bar.bottom) / 2 / z), zoom: z)
     }
 
     private func add(_ url: URL, at p: CGPoint? = nil) {
@@ -119,60 +142,33 @@ struct BoardView: View {
     private func add(_ data: Data, name: String, at p: CGPoint? = nil) {
         Task {
             guard let ready = await Board.prepareImage(data) else { return }
+            moved = true
             model.addImage(ready.data, size: ready.size, name: "\(name).\(ready.ext)", at: p ?? center)
         }
     }
 
-    private var tools: some View {
-        HStack(spacing: 4) {
-            TextField("Nuova tela", text: Binding(get: { page.title }, set: { page.title = $0; page.touch(); workspace.save() }))
-                .textFieldStyle(.plain).font(.system(size: 14, weight: .semibold))
-                .frame(width: 170).padding(.horizontal, 10).disabled(page.isLocked)
-            if !page.isLocked {
-                Divider().frame(height: 18)
-                tool(.note)
-                tool(.text)
-                Menu { ForEach(BoardShape.shapes) { item($0) } } label: { Image(systemName: "square.on.circle") }
-                    .help("Forme").frame(width: 34)
-                Menu { ForEach(BoardShape.lines) { item($0) } } label: { Image(systemName: "line.diagonal.arrow") }
-                    .help("Linee").frame(width: 34)
-                Button { choosingImage = true } label: { Image(systemName: "photo").frame(width: 28, height: 26).contentShape(.rect) }.help("Immagine")
-                Menu {
-                    Picker("Sfondo", selection: Binding(get: { page.boardPaper.kind }, set: { kind in
-                        page.boardPaper = PaperStyle(kind: kind, spacing: page.boardPaper.spacing > 0 ? page.boardPaper.spacing : kind?.defaultSpacing ?? 0)
-                        page.touch()
-                        workspace.save()
-                    })) {
-                        Text("Niente").tag(PaperStyle.Kind?.none)
-                        ForEach(PaperStyle.Kind.allCases) { Label($0.title, systemImage: $0.symbol).tag(Optional($0)) }
-                    }
-                    .pickerStyle(.inline)
-                } label: { Image(systemName: (page.boardPaper.kind ?? .dots).symbol) }
-                .help("Sfondo").frame(width: 34)
-            }
-            Button(action: exportPDF) { Image(systemName: "square.and.arrow.up").frame(width: 28, height: 26).contentShape(.rect) }
-                .help("Esporta in PDF")
-        }
-        .buttonStyle(.plain)
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .padding(.horizontal, 8).padding(.vertical, 5)
-        .glassEffect(.regular, in: .capsule)
+    private var titleField: some View {
+        TextField("Nuova tela", text: Binding(get: { page.title }, set: { page.title = $0; page.touch(); workspace.save() }))
+            .textFieldStyle(.plain).font(.system(size: 14, weight: .semibold))
+            .frame(width: 150).padding(.horizontal, 14).frame(height: WriteBarSize.hit).disabled(page.isLocked)
+            .glassEffect(.regular, in: .capsule)
     }
 
-    private func tool(_ shape: BoardShape) -> some View {
-        Button { model.add(shape, at: center, edit: shape == .text) } label: {
-            Image(systemName: shape.symbol).frame(width: 28, height: 26).contentShape(.rect)
-        }
-        .help(shape.title)
+    private var more: some View {
+        Menu {
+            BoardViewItems(zoom: zoom, fit: { moved = false; fit() }, setZoom: { moved = true; move(to: center, zoom: $0) },
+                           hideAll: { workspace.setBoardOnly(true) }, paper: page.isLocked ? nil : Binding(get: { page.boardPaper }, set: { page.boardPaper = $0; page.touch(); workspace.save() }))
+            Button(action: exportPDF) { Label("Esporta in PDF…", systemImage: "square.and.arrow.up") }
+        } label: { WriteBarIcon(symbol: "ellipsis") }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .help("Altro").accessibilityLabel("Altro")
     }
 
-    private func item(_ shape: BoardShape) -> some View {
-        Button { model.add(shape, at: center) } label: { Label(shape.title, systemImage: shape.symbol) }
-    }
+    private func exportPDF() { Task { await savePDF() } }
 
-    private func exportPDF() {
-        guard let data = model.pdf() else { NSSound.beep(); return }
+    private func savePDF() async {
+        guard let data = await model.pdf() else { NSSound.beep(); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = page.displayTitle.replacingOccurrences(of: "/", with: "-") + ".pdf"
@@ -272,6 +268,9 @@ private struct BoardMouse: NSViewRepresentable {
     let magnify: (CGFloat, CGPoint) -> Void
     let pasteImage: (Data) -> Void
     let tolerance: CGFloat
+    /// Scrittura dell'iPad: un clic su un "=" propone il grafico.
+    let ink: Data?
+    let toView: (CGRect) -> CGRect
 
     func makeNSView(context: Context) -> MouseView { MouseView() }
     func updateNSView(_ view: MouseView, context: Context) { view.config = self }
@@ -318,9 +317,20 @@ private struct BoardMouse: NSViewRepresentable {
             guard let config else { return }
             config.model.endDrag()
             if !dragging, event.clickCount == 1 {
-                config.model.tap(config.toBoard(local(event)), tolerance: config.tolerance, extend: event.modifierFlags.contains(.shift))
+                let p = config.toBoard(local(event)), free = config.model.selection.isEmpty && config.model.hit(p, tolerance: config.tolerance) == nil
+                config.model.tap(p, tolerance: config.tolerance, extend: event.modifierFlags.contains(.shift))
+                if free, let ink = config.ink { offer(ink, at: p, config) }
             }
             dragging = false
+        }
+
+        private func offer(_ ink: Data, at p: CGPoint, _ config: BoardMouse) {
+            Task { [weak self] in
+                let reach = config.tolerance
+                let found = await Task.detached(priority: .userInitiated) { (try? PKDrawing(data: ink)).flatMap { InkEquals.find(in: $0, at: p, reach: reach, scale: 8 / reach) } }.value
+                guard let self, let found, window != nil else { return }
+                GraphOfferPopover.present(found, in: self, at: { config.toView($0) }, actions: config.model.offer(near: found.box))
+            }
         }
 
         override func keyDown(with event: NSEvent) {

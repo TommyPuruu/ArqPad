@@ -6,7 +6,12 @@ struct PadRootView: View {
     @Environment(PadStore.self) private var store
     private var pages: [Page] { store.livePages }
     @State private var search = ""
+    @State private var found: [Page] = []
+    /// Parola a cui si riferiscono i risultati: prima di averla cercata non si dice "Nessun risultato".
+    @State private var searched = ""
     @State private var newName = ""
+    @AppStorage("padSidebarFavoritesOpen") private var favoritesOpen = true
+    @AppStorage("padSidebarPagesOpen") private var pagesOpen = true
     @AppStorage("padTheme") private var theme = PadTheme.auto.rawValue
 
     var body: some View {
@@ -18,7 +23,13 @@ struct PadRootView: View {
             sidebar
                 // Niente nome dell'app in alto: solo il nome del teamspace, se se ne è aperto uno.
                 .navigationTitle(store.currentSpace?.displayTitle ?? "")
-                .searchable(text: $search, placement: .sidebar, prompt: "Cerca per titolo")
+                .searchable(text: $search, placement: .sidebar, prompt: "Cerca")
+                .task(id: "\(search)|\(InkText.shared.remaining)") {
+                    guard !search.isEmpty else { found = []; return }
+                    if found.isEmpty { InkText.shared.refresh(store.context.container) }
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if !Task.isCancelled { found = store.find(search); searched = search }
+                }
                 .toolbar { sidebarToolbar }
                 // Il pulsante per lo schermo intero sta nella barra della pagina, come in Note.
                 .toolbar(removing: .sidebarToggle)
@@ -32,7 +43,22 @@ struct PadRootView: View {
         }
         // Anche in verticale la barra laterale sta accanto alla pagina: prima le si metteva sopra e la tagliava.
         .navigationSplitViewStyle(.balanced)
-        .onChange(of: store.route) { store.path = [] }
+        .statusBarHidden(store.boardOnly)
+        #if DEBUG
+        // "-cerca <parola>": la cerca, e dopo qualche secondo apre il primo risultato.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard let i = args.firstIndex(of: "-cerca"), i + 1 < args.count else { return }
+            store.route = .home
+            search = args[i + 1]
+            try? await Task.sleep(for: .seconds(6))
+            if args.contains("-apri-trovata"), let first = found.first { store.route = .page(first.id) }
+        }
+        #endif
+        .onChange(of: store.route) {
+            store.path = []
+            if !search.isEmpty, case .page(let id) = store.route, let page = store.page(with: id) { store.reveal(search, in: page) }
+        }
         .sheet(isPresented: Binding(get: { store.showSync }, set: { store.showSync = $0 })) {
             PadSyncSheet()
                 // Nei fogli il giallo di Note: interruttori e Fatto.
@@ -99,6 +125,9 @@ struct PadRootView: View {
                 PadDrawingEditor(block: block)
             }
         }
+        .fullScreenCover(item: $store.graphEdit) { edit in
+            if let block = store.block(with: edit.blockID) { PadGraphScreen(block: block, strokes: edit.strokes) }
+        }
         // Riga di database aperta in anteprima, come l'anteprima del Mac.
         .sheet(item: $store.peek) { peek in
             NavigationStack {
@@ -142,25 +171,43 @@ struct PadRootView: View {
 
     private var favorites: [Page] { pages.filter { $0.isFavorite && !$0.isEffectivelyTrashed } }
 
+    /// La voce accesa; dentro una materia resta accesa la Dashboard, come sul Mac.
+    private func isLit(_ route: PadRoute) -> Bool {
+        if case .subject? = store.route { return route == .study }
+        return store.route == route
+    }
+
+    private func fixedRow(_ title: String, _ symbol: String, _ tint: Color, _ route: PadRoute) -> some View {
+        Label {
+            Text(title).fontWeight(isLit(route) ? .semibold : .regular).foregroundStyle(Color(.label))
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(tint)
+        }
+        .tag(route)
+        .listRowBackground(PadRowBackground(lit: isLit(route)))
+    }
+
     private var sidebar: some View {
         @Bindable var store = store
         return List(selection: $store.route) {
             if search.isEmpty {
-                Label("Home", systemImage: "house").tag(PadRoute.home)
-                Label("Studio", systemImage: "graduationcap").tag(PadRoute.study)
+                fixedRow("Home", "house", PadAccent.color, .home)
+                fixedRow("Dashboard", "graduationcap", PadAccent.color, .study)
                 if !favorites.isEmpty {
-                    Section("Preferiti") {
+                    Section("Preferiti", isExpanded: $favoritesOpen) {
                         ForEach(favorites) { page in
-                            PadPageLabel(page: page).tag(PadRoute.page(page.id))
+                            PadPageLabel(page: page, isSelected: isLit(.page(page.id))).tag(PadRoute.page(page.id))
+                                .listRowBackground(PadRowBackground(lit: isLit(.page(page.id))))
                                 .contextMenu { PadPageActions(page: page, inSidebar: true) }
                         }
                     }
                 }
-                Section(store.currentSpace == nil ? "Privato" : "Pagine") {
+                Section(store.currentSpace == nil ? "Privato" : "Pagine", isExpanded: $pagesOpen) {
                     // Tocco sulla riga = apre la pagina, freccia = mostra le sottopagine.
                     ForEach(treeRows(roots), id: \.page.id) { row in
-                        PadTreeRow(page: row.page, depth: row.depth)
+                        PadTreeRow(page: row.page, depth: row.depth, isSelected: isLit(.page(row.page.id)))
                             .tag(PadRoute.page(row.page.id))
+                            .listRowBackground(PadRowBackground(lit: isLit(.page(row.page.id))))
                             // Tenendo premuto: le azioni della pagina, come il menu della barra laterale del Mac.
                             .contextMenu { PadPageActions(page: row.page, inSidebar: true) }
                             .swipeActions(edge: .trailing) {
@@ -185,21 +232,22 @@ struct PadRootView: View {
                     PadNewBoardButton(parent: nil, title: "Nuova tela infinita").foregroundStyle(.secondary)
                 }
                 Section {
-                    Label("Eliminati di recente", systemImage: "trash").tag(PadRoute.trash)
+                    fixedRow("Eliminati di recente", "trash", .secondary, .trash)
                 }
             } else {
-                let found = pages.filter { !$0.isTeamspace && $0.displayTitle.localizedCaseInsensitiveContains(search) }
+                if InkText.shared.remaining > 0 {
+                    InkReadingNotice()
+                }
                 if found.isEmpty {
-                    ContentUnavailableView.search(text: search)
+                    if searched == search, InkText.shared.remaining == 0 { ContentUnavailableView.search(text: search) }
                 } else {
-                    ForEach(found.prefix(100)) { page in
-                        PadPageLabel(page: page, showPath: true).tag(PadRoute.page(page.id))
+                    ForEach(found) { page in
+                        PadPageLabel(page: page, showPath: true, query: search).tag(PadRoute.page(page.id))
                     }
                 }
             }
         }
         .listStyle(.sidebar)
-        // Selezione gialla come in Note.
         .tint(PadAccent.color)
     }
 
@@ -277,30 +325,69 @@ struct PadRootView: View {
     }
 }
 
-/// Riga dell'albero: rientro per il livello, freccia per aprire le sottopagine.
+/// Selezione della barra laterale: giallo chiaro, con testo e icona nei loro colori.
+struct PadRowBackground: View {
+    let lit: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: Look.sideRadius, style: .continuous)
+            .fill(lit ? Look.selection : .clear)
+            .background(NoFocusRing())
+    }
+}
+
+/// Con la tastiera collegata il sistema mette un riquadro squadrato attorno alla cella: qui la riga accesa si vede già.
+/// Le frecce della tastiera continuano a funzionare.
+private struct NoFocusRing: UIViewRepresentable {
+    final class Probe: UIView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            var view = superview
+            while let current = view, !(current is UICollectionViewCell) { view = current.superview }
+            view?.focusEffect = nil
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        return probe
+    }
+
+    func updateUIView(_ view: Probe, context: Context) { view.setNeedsLayout() }
+}
+
+/// Riga dell'albero: rientro per il livello; a destra quante pagine contiene e la freccia per aprirle.
 struct PadTreeRow: View {
     @Bindable var page: Page
     let depth: Int
+    var isSelected = false
 
     var body: some View {
+        let count = page.visibleChildren.count
         HStack(spacing: 4) {
-            if page.visibleChildren.isEmpty {
-                Color.clear.frame(width: 24, height: 24)
-            } else {
+            PadPageLabel(page: page, isSelected: isSelected)
+            Spacer(minLength: 4)
+            if page.isFolder {
+                Text("\(count)").font(Look.detail).foregroundStyle(.secondary)
+                    .padding(.trailing, count == 0 ? 10 : 0)
+            }
+            if count > 0 {
                 Button {
                     withAnimation(.snappy) { page.isExpanded.toggle() }
                 } label: {
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .rotationEffect(.degrees(page.isExpanded ? 90 : 0))
-                        .frame(width: 24, height: 24)
+                        .frame(width: 36, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel(page.isExpanded ? "Chiudi" : "Apri sottopagine")
+                // Il bersaglio è alto 44 punti, la riga resta alta come le altre.
+                .padding(.vertical, -12).padding(.trailing, -8)
             }
-            PadPageLabel(page: page)
         }
         .padding(.leading, CGFloat(depth) * 16)
     }
@@ -309,18 +396,53 @@ struct PadTreeRow: View {
 struct PadPageLabel: View {
     let page: Page
     var showPath = false
+    var isSelected = false
+    /// Parola cercata: se è nel testo o nella scrittura a mano se ne mostra la riga.
+    var query = ""
+
+    private var snippet: String? {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty, !page.displayTitle.localizedCaseInsensitiveContains(q) else { return nil }
+        if let text = page.sortedBlocks.first(where: { $0.text.localizedCaseInsensitiveContains(q) })?.text, let range = text.range(of: q, options: .caseInsensitive) {
+            let start = text.index(range.lowerBound, offsetBy: -24, limitedBy: text.startIndex) ?? text.startIndex
+            return (start == text.startIndex ? "" : "…") + text[start...].prefix(120).replacingOccurrences(of: "\n", with: " ")
+        }
+        return InkText.shared.line(in: page.id, matching: q).map { Self.inkPrefix + $0.text }
+    }
+
+    private static let inkPrefix = "Scritto a mano: "
+
+    /// La parola cercata in evidenza, come sul Mac.
+    private func marked(_ snippet: String) -> AttributedString {
+        var text = AttributedString(snippet)
+        if let range = text.range(of: query.trimmingCharacters(in: .whitespaces), options: .caseInsensitive) {
+            text[range].font = .caption.weight(.semibold)
+            text[range].foregroundColor = Color(.label)
+        }
+        return text
+    }
 
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: 1) {
                 Text(page.displayTitle).lineLimit(1)
+                    .fontWeight(isSelected ? .semibold : .regular)
+                    .foregroundStyle(Color(.label))
+                if let snippet {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        if snippet.hasPrefix(Self.inkPrefix) { Image(systemName: InkText.symbol).imageScale(.small) }
+                        Text(marked(snippet)).lineLimit(2)
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
                 if showPath, !page.pathAncestors.isEmpty {
                     Text(page.pathAncestors.map(\.displayTitle).joined(separator: " / "))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
         } icon: {
-            PadIcon(icon: page.icon, fallback: page.isFolder ? "folder" : page.isDatabase ? "tablecells" : "doc.text")
+            PadIcon(icon: page.icon, fallback: page.isFolder ? "folder" : page.isDatabase ? "tablecells" : "doc.text",
+                    fallbackTint: page.isFolder ? PadAccent.color : .secondary)
         }
     }
 }
@@ -329,6 +451,7 @@ struct PadPageLabel: View {
 struct PadIcon: View {
     let icon: String
     var fallback = "doc.text"
+    var fallbackTint = Color.secondary
 
     static func symbol(_ icon: String) -> String? {
         guard icon.hasPrefix("sf:") else { return nil }
@@ -343,7 +466,7 @@ struct PadIcon: View {
         } else if icon.hasPrefix("img:"), let image = PadIconImages.image(for: icon) {
             Image(uiImage: image).resizable().scaledToFit().frame(width: 22, height: 22).clipShape(.rect(cornerRadius: 4))
         } else if icon.isEmpty {
-            Image(systemName: fallback).foregroundStyle(.secondary)
+            Image(systemName: fallback).foregroundStyle(fallbackTint)
         } else {
             Text(icon)
         }

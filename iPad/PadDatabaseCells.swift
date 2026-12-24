@@ -33,7 +33,7 @@ struct PadOptionChip: View {
         .foregroundStyle(.primary)
         .padding(.horizontal, 7)
         .frame(height: size + 9)
-        .background(PadOptionColor.background(option.color), in: .rect(cornerRadius: isStatus ? 12 : 5))
+        .background(PadOptionColor.background(option.color), in: .rect(cornerRadius: isStatus ? 12 : 7))
     }
 }
 
@@ -74,7 +74,7 @@ struct PadCheckbox: View {
         Button(action: toggle) {
             Image(systemName: isOn ? "checkmark.square.fill" : "square")
                 .font(.system(size: 22))
-                .foregroundStyle(isOn ? Color.accentColor : .secondary)
+                .foregroundStyle(isOn ? Look.accent : .secondary)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -91,6 +91,8 @@ struct PadCellValue: View {
     let controller: DatabaseController
     var wrap = false
     var size: CGFloat = 16
+    /// Nelle schede e negli elenchi i valori scritti sono in grigio: risalta il titolo.
+    var quiet = false
 
     var body: some View {
         let resolver = controller.resolver
@@ -133,6 +135,7 @@ struct PadCellValue: View {
             let isLink = [.url, .email, .phone].contains(property.type)
             Text(text)
                 .font(.system(size: size))
+                .foregroundStyle(quiet ? .secondary : .primary)
                 .underline(isLink && !text.isEmpty, color: .secondary)
                 .lineLimit(wrap ? nil : 1)
                 .multilineTextAlignment(property.type == .number ? .trailing : .leading)

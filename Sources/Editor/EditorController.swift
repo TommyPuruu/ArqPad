@@ -51,6 +51,9 @@ final class EditorController {
     var commentBlockID: UUID?
     /// Blocco equazione con il riquadro di modifica aperto.
     var editingEquationBlockID: UUID?
+    var editingGraphBlockID: UUID?
+    /// Scrittura a mano da leggere appena si apre l'editor del grafico.
+    @ObservationIgnored var graphStrokes: [[CGPoint]] = []
     /// Equazione in linea appena inserita da aprire in modifica.
     var equationEdit: (blockID: UUID, request: EquationEditRequest)?
     /// Cronologia per ⌘Z / ⌘⇧Z di tutta la pagina.
@@ -428,6 +431,13 @@ final class EditorController {
             block.runs = []
             block.kind = .equation
             editingEquationBlockID = block.id
+        case .graph:
+            // Un'equazione diventa il suo grafico; ogni riga una formula.
+            let text = block.text.replacingOccurrences(of: "\u{FFFC}", with: "")
+            block.text = block.kind == .equation ? text.replacingOccurrences(of: "\n", with: " ") : text
+            block.runs = []
+            block.kind = .graph
+            editingGraphBlockID = block.id
         default:
             block.kind = kind
             block.isToggleHeading = false
@@ -1006,6 +1016,15 @@ final class EditorController {
             target.text = ""
             target.runs = []
             editingEquationBlockID = target.id
+        case .graph:
+            let target: Block = isEmpty ? block : insertBlock(after: block)
+            target.kind = .graph
+            target.text = ""
+            target.runs = []
+            target.tableData = nil
+            _ = insertBlock(after: target)
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            editingGraphBlockID = target.id
         case .page:
             let sub = workspace.createPage(in: page, open: false, addLink: false)
             let link: Block = isEmpty ? block : insertBlock(after: block)

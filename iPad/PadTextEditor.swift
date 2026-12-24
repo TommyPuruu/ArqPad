@@ -45,7 +45,7 @@ enum PadAttributed {
         let attachment = NSTextAttachment()
         let font = style.font
         if let tex = format.equation {
-            let key = PadMathRenderer.Key(tex: tex, display: false, fontSize: font.pointSize, dark: dark)
+            let key = PadMathRenderer.Key(tex: Typst.tex(tex), display: false, fontSize: font.pointSize, dark: dark)
             if !tex.isEmpty, let image = PadMathRenderer.shared.cached(key) {
                 attachment.image = image
                 // Centrata sull'altezza delle minuscole, come una formula scritta nel testo.
@@ -250,7 +250,8 @@ struct PadTextEditor: UIViewRepresentable {
     let focused: Bool
     let cursor: Int?
     var onChange: (String, [InlineRun], Int) -> Void
-    var onReturn: (Int) -> Void
+    /// Vero se il cursore passa a un altro blocco.
+    var onReturn: (Int) -> Bool
     var onDeleteAtStart: () -> Void
     var onIndent: (Int) -> Void
     var onFocusChange: (Bool) -> Void
@@ -277,7 +278,7 @@ struct PadTextEditor: UIViewRepresentable {
         context.coordinator.textView = view
         context.coordinator.lastStyle = style
         let coordinator = context.coordinator
-        view.onDeleteAtStart = { coordinator.parent.onDeleteAtStart() }
+        view.onDeleteAtStart = { if !coordinator.holdBack("") { coordinator.parent.onDeleteAtStart() } }
         view.onIndent = { coordinator.parent.onIndent($0) }
         view.onToggle = { coordinator.toggle($0) }
         view.slashActive = { coordinator.parent.slashActive() }
@@ -303,16 +304,21 @@ struct PadTextEditor: UIViewRepresentable {
             view.attributedText = coordinator.attributed(text, runs: runs, style: style, in: view)
             let length = (text as NSString).length
             view.selectedRange = NSRange(location: min(selection.location, length), length: 0)
+            // Riga vuota diventata titolo, elenco o codice: si scrive subito con il carattere nuovo.
+            if length == 0 { view.typingAttributes = PadAttributed.attributes(InlineFormat(), style: style) }
             coordinator.lastStyle = style
         }
         coordinator.lastRuns = runs
         if focused, !view.isFirstResponder, editable {
             DispatchQueue.main.async {
+                // Già a posto (due aggiornamenti di fila): il cursore non torna indietro mentre si scrive.
+                guard !view.isFirstResponder else { return }
                 view.becomeFirstResponder()
                 if let cursor {
                     let length = (view.text as NSString).length
                     view.selectedRange = NSRange(location: min(max(0, cursor), length), length: 0)
                 }
+                coordinator.takeTypedAhead()
             }
         } else if !focused, view.isFirstResponder {
             DispatchQueue.main.async { view.resignFirstResponder() }
@@ -362,23 +368,69 @@ struct PadTextEditor: UIViewRepresentable {
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { false }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            if chosen?.location != textView.selectedRange.location || textView.selectedRange.length > 0 { chosen = nil }
+            AudioNotes.shared.caret = textView.selectedRange.location
             if let clean = PadAttributed.typing(from: textView.typingAttributes, style: parent.style) {
                 textView.typingAttributes = clean
+            }
+            if textView.isFirstResponder { PadActiveText.shared.update(self) }
+        }
+
+        // MARK: Lettere arrivate tra Invio e la riga nuova
+
+        /// La riga nuova compare un attimo dopo Invio: ciò che si scrive intanto aspetta qui, poi va lì.
+        private static var typedAhead = ""
+        private static var typedAt = Date.distantPast
+        private var handedOver: Date?
+
+        private func sendReturn(at location: Int) {
+            if parent.onReturn(location) { handedOver = Date() }
+        }
+
+        /// Mette da parte il testo se il cursore sta passando alla riga nuova ("" = cancella). Falso: si scrive qui come sempre.
+        func holdBack(_ text: String) -> Bool {
+            guard let since = handedOver else { return false }
+            // La riga nuova non è mai arrivata: non si aspetta per sempre.
+            guard Date().timeIntervalSince(since) < 1.5 else { handedOver = nil; takeTypedAhead(); return false }
+            Self.typedAt = Date()
+            if text.isEmpty { Self.typedAhead = String(Self.typedAhead.dropLast()) } else { Self.typedAhead += text }
+            return true
+        }
+
+        func takeTypedAhead() {
+            guard let textView else { return }
+            // Avanzo di una riga chiusa da tempo: non deve comparire altrove.
+            if Date().timeIntervalSince(Self.typedAt) > 3 { Self.typedAhead = "" }
+            while !Self.typedAhead.isEmpty, handedOver == nil {
+                let line = parent.allowsNewlines ? Self.typedAhead : String(Self.typedAhead.prefix { $0 != "\n" })
+                Self.typedAhead.removeFirst(line.count)
+                if !line.isEmpty {
+                    textView.typingAttributes = PadAttributed.attributes(typingFormat, style: parent.style)
+                    textView.insertText(line)
+                }
+                if Self.typedAhead.first == "\n" {
+                    Self.typedAhead.removeFirst()
+                    sendReturn(at: textView.selectedRange.location)
+                }
             }
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if holdBack(text) { return false }
             if text == "\n", !parent.allowsNewlines {
                 // Invio: la parte dopo il cursore va in un blocco nuovo.
                 if range.length > 0 {
                     textView.textStorage.replaceCharacters(in: range, with: "")
                     textViewDidChange(textView)
                 }
-                parent.onReturn(range.location)
+                sendReturn(at: range.location)
                 return false
             }
-            if let clean = PadAttributed.typing(from: textView.typingAttributes, style: parent.style) {
-                textView.typingAttributes = clean
+            // UITextView toglie dallo stile di scrittura le chiavi che non conosce: senza rimetterlo a ogni lettera,
+            // di una parola scritta in grassetto si salvava in grassetto solo la prima lettera.
+            if !text.isEmpty {
+                let format = range.length > 0 ? self.format(at: range.location) : typingFormat
+                textView.typingAttributes = PadAttributed.attributes(format, style: parent.style)
             }
             return true
         }
@@ -389,13 +441,64 @@ struct PadTextEditor: UIViewRepresentable {
             parent.onChange(textView.text, runs, textView.selectedRange.location)
         }
 
-        func textViewDidBeginEditing(_ textView: UITextView) { parent.onFocusChange(true) }
-        func textViewDidEndEditing(_ textView: UITextView) { parent.onFocusChange(false) }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            parent.onFocusChange(true)
+            PadActiveText.shared.update(self)
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            handedOver = nil
+            parent.onFocusChange(false)
+            PadActiveText.shared.end(self)
+        }
 
         // MARK: Formattazione
 
+        /// Stile scelto con il cursore fermo in un punto: vale per la prossima lettera scritta lì.
+        private var chosen: (location: Int, format: InlineFormat)?
+
+        /// Stile di ciò che si sta per scrivere: quello scelto, altrimenti quello della lettera prima del cursore.
         private var typingFormat: InlineFormat {
-            (textView?.typingAttributes[.quadernoFormat] as? PadFormatBox)?.format ?? InlineFormat()
+            guard let textView else { return InlineFormat() }
+            let location = textView.selectedRange.location
+            if let chosen, chosen.location == location { return chosen.format }
+            guard location > 0 else { return InlineFormat() }
+            var format = format(at: location - 1)
+            // Un collegamento continua solo se si scrive al suo interno.
+            if format.link != nil, self.format(at: location).link != format.link { format.link = nil }
+            return format
+        }
+
+        /// Stile di una lettera; di una formula o di una menzione solo la parte che vale per il testo.
+        private func format(at index: Int) -> InlineFormat {
+            guard let storage = textView?.textStorage, index >= 0, index < storage.length else { return InlineFormat() }
+            var format = (storage.attribute(.quadernoFormat, at: index, effectiveRange: nil) as? PadFormatBox)?.format ?? InlineFormat()
+            format.equation = nil
+            format.mention = nil
+            return format
+        }
+
+        private func choose(_ format: InlineFormat) {
+            guard let textView else { return }
+            chosen = (textView.selectedRange.location, format)
+            textView.typingAttributes = PadAttributed.attributes(format, style: parent.style)
+        }
+
+        /// Stile della selezione (ciò che vale per tutta) o di quello che si sta per scrivere.
+        var currentFormat: InlineFormat {
+            guard let textView, textView.selectedRange.length > 0 else { return typingFormat }
+            var result: InlineFormat?
+            textView.textStorage.enumerateAttribute(.quadernoFormat, in: textView.selectedRange) { value, _, _ in
+                let format = (value as? PadFormatBox)?.format ?? InlineFormat()
+                guard var all = result else { result = format; return }
+                all.bold = all.bold && format.bold
+                all.italic = all.italic && format.italic
+                all.underline = all.underline && format.underline
+                all.strike = all.strike && format.strike
+                if all.color != format.color { all.color = nil }
+                result = all
+            }
+            return result ?? InlineFormat()
         }
 
         func toggle(_ keyPath: WritableKeyPath<InlineFormat, Bool>) {
@@ -404,7 +507,7 @@ struct PadTextEditor: UIViewRepresentable {
             if range.length == 0 {
                 var format = typingFormat
                 format[keyPath: keyPath].toggle()
-                textView.typingAttributes = PadAttributed.attributes(format, style: parent.style)
+                choose(format)
                 return
             }
             var allOn = true
@@ -420,7 +523,7 @@ struct PadTextEditor: UIViewRepresentable {
             if range.length == 0 {
                 var format = typingFormat
                 format.color = PadAttributed.combine(format.color, text: text, background: background)
-                textView.typingAttributes = PadAttributed.attributes(format, style: parent.style)
+                choose(format)
                 return
             }
             apply(in: range) { $0.color = PadAttributed.combine($0.color, text: text, background: background) }

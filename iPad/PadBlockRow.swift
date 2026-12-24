@@ -59,6 +59,7 @@ struct PadBlockRow: View {
             }
         }
         .animation(.snappy(duration: 0.18), value: store.slash?.blockID == block.id)
+        .overlay(alignment: .trailing) { if !locked { PadFormulaChip(block: block) } }
     }
 
     /// Passo della griglia della pagina (0 senza quadretti).
@@ -75,7 +76,7 @@ struct PadBlockRow: View {
     }
 
     /// Blocchi a riquadro che sui quadretti coprono la griglia.
-    static let cardKinds: Set<BlockKind> = [.code, .callout, .table, .quote, .bookmark, .file, .pdf, .embed, .audio, .recording, .map, .drawing, .equation, .toc]
+    static let cardKinds: Set<BlockKind> = [.code, .callout, .table, .quote, .bookmark, .file, .pdf, .embed, .audio, .recording, .map, .drawing, .equation, .graph, .toc]
 
 
     private var blockColors: (text: TextColorOption?, background: TextColorOption?) {
@@ -187,6 +188,8 @@ struct PadBlockRow: View {
             )) {
                 PadEquationEditor(block: block)
             }
+        case .graph:
+            PadGraphBlock(block: block, locked: locked)
         case .pdf:
             PadPDFBlock(block: block)
         case .video:
@@ -244,7 +247,10 @@ struct PadBlockRow: View {
                 text: block.text, runs: runs, style: textStyle, editable: true,
                 allowsNewlines: block.kind == .code, focused: focused, cursor: focused ? store.focusCursor : nil,
                 onChange: { store.update(block, text: $0, runs: $1, caret: $2) },
-                onReturn: { store.split(block, at: $0) },
+                onReturn: {
+                    store.split(block, at: $0)
+                    return store.focusedBlock != nil && store.focusedBlock != block.id
+                },
                 onDeleteAtStart: { store.deleteAtStart(block) },
                 onIndent: { store.indent(block, by: $0) },
                 onFocusChange: { isFocused in
@@ -526,7 +532,7 @@ struct PadEquationEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            TextField("Scrivi in LaTeX, per esempio x^2 + y^2", text: Binding(
+            TextField("Come in Typst, per esempio integral_0^1 x^2 dif x", text: Binding(
                 get: { block.text },
                 set: { block.text = $0; block.page.map(store.touch) }
             ), axis: .vertical)
@@ -547,8 +553,7 @@ struct PadEquationEditor: View {
                     store.editingEquation = nil
                     store.save()
                 }
-                .buttonStyle(.glassProminent)
-                .controlSize(.large)
+                .buttonStyle(MainActionStyle())
             }
         }
         .padding(20)

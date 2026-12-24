@@ -116,7 +116,8 @@ extension Workspace {
             case .code: out += "<pre><code>\(text)</code></pre>\n"
             case .divider: out += "<hr>\n"
             case .callout: out += "<p>\(esc(b.calloutIcon)) \(text)</p>\n"
-            case .equation: out += "<p>\\[\(text)\\]</p>\n"
+            case .graph: out += b.text.split(separator: "\n").map { "<p>\\[\(esc(GraphText.tex(String($0))))\\]</p>\n" }.joined()
+            case .equation: out += "<p>\\[\(esc(Typst.tex(b.text)))\\]</p>\n"
             case .table:
                 out += "<table>" + b.table.rows.enumerated().map { i, row in
                     "<tr>" + row.map { "<\(i == 0 && b.table.headerRow ? "th" : "td")>\(esc($0))</\(i == 0 && b.table.headerRow ? "th" : "td")>" }.joined() + "</tr>"

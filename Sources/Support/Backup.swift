@@ -1,7 +1,6 @@
 #if os(macOS)
 import AppKit
 import Foundation
-import SQLite3
 import SwiftData
 
 /// Backup su disco: una copia completa del database (per ripristinare tutto)
@@ -71,7 +70,7 @@ final class BackupManager {
         do {
             try await Task.detached(priority: .utility) {
                 try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
-                try Self.sqliteCopy(from: store, to: dest.appending(path: "Quaderno.store"))
+                try StoreFiles.copy(store, to: dest)
             }.value
             for (index, file) in try markdownFiles(workspace, in: dest.appending(path: "Pagine")).enumerated() {
                 if index % 5 == 4 { try await Task.sleep(for: .milliseconds(15)) }
@@ -101,7 +100,7 @@ final class BackupManager {
         do {
             try fm.createDirectory(at: dest, withIntermediateDirectories: true)
             // Copia coerente del database anche ad app aperta (API di backup di SQLite).
-            try Self.sqliteCopy(from: Self.storeURL, to: dest.appending(path: "Quaderno.store"))
+            try StoreFiles.copy(Self.storeURL, to: dest)
             try writeMarkdown(workspace, to: dest.appending(path: "Pagine"))
             try Self.readme.write(to: dest.appending(path: "LEGGIMI.txt"), atomically: true, encoding: .utf8)
             lastBackup = Date()
@@ -164,6 +163,7 @@ final class BackupManager {
     private static var readme: String {
         "Backup di ArqPad del \(Date().formatted(date: .long, time: .shortened)).\n\n"
             + "Quaderno.store: tutto il contenuto, da ripristinare con Impostazioni → Backup → Ripristina.\n"
+            + ".Quaderno_SUPPORT: cartella nascosta con foto, PDF, registrazioni e disegni più grandi. Va tenuta insieme a Quaderno.store.\n"
             + "Pagine: le pagine in Markdown, leggibili con qualsiasi editor di testo.\n"
     }
 
@@ -173,22 +173,6 @@ final class BackupManager {
         // Un titolo come ".." porterebbe fuori dalla cartella del backup.
         let dots = cleaned.allSatisfy { $0 == "." }
         return String((dots ? "Senza titolo" : cleaned).prefix(80))
-    }
-
-    nonisolated static func sqliteCopy(from source: URL, to dest: URL) throws {
-        var src: OpaquePointer?
-        var dst: OpaquePointer?
-        defer { sqlite3_close(src); sqlite3_close(dst) }
-        guard sqlite3_open_v2(source.path, &src, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
-              sqlite3_open(dest.path, &dst) == SQLITE_OK,
-              let backup = sqlite3_backup_init(dst, "main", src, "main") else {
-            throw NSError(domain: "Backup", code: 1, userInfo: [NSLocalizedDescriptionKey: "impossibile leggere il database"])
-        }
-        let step = sqlite3_backup_step(backup, -1)
-        sqlite3_backup_finish(backup)
-        guard step == SQLITE_DONE else {
-            throw NSError(domain: "Backup", code: Int(step), userInfo: [NSLocalizedDescriptionKey: "copia del database interrotta"])
-        }
     }
 
     // MARK: Ripristino
@@ -209,25 +193,30 @@ final class BackupManager {
         NSApp.terminate(nil)
     }
 
-    /// Da chiamare all'avvio, prima di creare il ModelContainer.
-    /// Il database attuale non si cancella: finisce nella cartella dei backup come "Prima del ripristino".
-    static func applyPendingRestore() {
+    /// Da chiamare all'avvio, prima di creare il ModelContainer. Restituisce cosa dire all'utente se non è riuscito.
+    /// Il database attuale non si cancella: una copia finisce nella cartella dei backup come "Prima del ripristino".
+    static func applyPendingRestore() -> String? {
         let defaults = UserDefaults.standard
-        guard let path = defaults.string(forKey: "backupPendingRestore") else { return }
-        defaults.removeObject(forKey: "backupPendingRestore")
-        let fm = FileManager.default
-        let backupStore = URL(filePath: path).appending(path: "Quaderno.store")
-        guard fm.fileExists(atPath: backupStore.path) else { return }
-        let parent = URL(filePath: path).deletingLastPathComponent()
-        let saved = parent.appending(path: "Prima del ripristino " + dateFormat.string(from: Date()))
-        try? fm.createDirectory(at: saved, withIntermediateDirectories: true)
-        for suffix in ["", "-shm", "-wal"] {
-            let file = URL(filePath: storeURL.path + suffix)
-            if fm.fileExists(atPath: file.path) {
-                try? fm.moveItem(at: file, to: saved.appending(path: "Quaderno.store" + suffix))
-            }
+        do {
+            try StoreFiles.recover(storeURL)
+        } catch {
+            return "Un ripristino si era interrotto e non riesco a rimettere a posto il contenuto di prima: \(error.localizedDescription)"
         }
-        try? fm.copyItem(at: backupStore, to: storeURL)
+        guard let path = defaults.string(forKey: "backupPendingRestore") else { return nil }
+        defaults.removeObject(forKey: "backupPendingRestore")
+        let backup = URL(filePath: path)
+        guard FileManager.default.fileExists(atPath: backup.appending(path: "Quaderno.store").path) else {
+            return "Non trovo più il backup. Se è su un disco esterno, collegalo e riprova. Il contenuto attuale è rimasto com'era."
+        }
+        let saved = backup.deletingLastPathComponent().appending(path: "Prima del ripristino " + dateFormat.string(from: Date()))
+        do {
+            try StoreFiles.restore(backup.appending(path: "Quaderno.store"), over: storeURL, saving: saved)
+            // Con le impronte di prima, le pagine più nuove del backup sembrerebbero eliminate qui e sparirebbero dall'iPad.
+            SyncServer.forgetLastSync()
+            return nil
+        } catch {
+            return "Il contenuto attuale è rimasto com'era. Motivo: \(error.localizedDescription)"
+        }
     }
 }
 #endif

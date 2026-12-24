@@ -39,9 +39,9 @@ struct OptionChip: View {
         }
         .font(.system(size: size))
         .foregroundStyle(OptionColor.text)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 7)
         .frame(height: size + 7)
-        .background(RoundedRectangle(cornerRadius: isStatus ? 10 : 3).fill(OptionColor.background(option.color)))
+        .background(RoundedRectangle(cornerRadius: isStatus ? 10 : 6, style: .continuous).fill(OptionColor.background(option.color)))
     }
 }
 
@@ -53,6 +53,8 @@ struct CellValueView: View {
     let controller: DatabaseController
     var wrap = false
     var size: CGFloat = 14
+    /// Nelle schede e negli elenchi i valori scritti sono in grigio: risalta il titolo.
+    var quiet = false
 
     var body: some View {
         let resolver = controller.resolver
@@ -97,7 +99,7 @@ struct CellValueView: View {
             let text = resolver.display(value, property)
             Text(text)
                 .font(.system(size: size))
-                .foregroundStyle(isLink ? Theme.text : Theme.text)
+                .foregroundStyle(quiet ? Theme.secondaryText : Theme.text)
                 .underline(isLink && !text.isEmpty, color: Theme.tertiaryText)
                 .lineLimit(wrap ? nil : 1)
                 .multilineTextAlignment(property.type == .number ? .trailing : .leading)

@@ -155,6 +155,11 @@ struct PadRecordingBlock: View {
                     .buttonStyle(.plain)
                     if showTranscript {
                         Text(transcriptAttributed)
+                            .environment(\.openURL, OpenURLAction { url in
+                                guard url.scheme == "arqpad-audio", let time = Double(url.absoluteString.dropFirst(13)), let data = block.fileData else { return .systemAction }
+                                session.play(data, from: time)
+                                return .handled
+                            })
                             .lineSpacing(4)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
@@ -192,6 +197,8 @@ struct PadRecordingBlock: View {
             } else {
                 piece.foregroundColor = Color(.tertiaryLabel)
             }
+            // Toccando una parola si riascolta da lì.
+            piece.link = URL(string: "arqpad-audio:\(word.start)")
             if i > 0 { result += AttributedString(" ") }
             result += piece
         }
@@ -247,6 +254,7 @@ struct PadRecordingBlock: View {
                     session.reset()
                     block.fileData = nil
                     block.transcript = []
+                    block.timeline = nil
                     store.save()
                 } label: { Label("Registra di nuovo", systemImage: "record.circle") }
             }
@@ -260,6 +268,7 @@ struct PadRecordingBlock: View {
     private func finishRecording() {
         guard let url = session.stopRecording(), let data = try? Data(contentsOf: url) else { return }
         block.fileData = data
+        block.timeline = session.timeline
         if block.text.isEmpty { block.text = "Registrazione del \(Date().formatted(date: .abbreviated, time: .shortened))" }
         block.fileName = nil
         block.transcript = []

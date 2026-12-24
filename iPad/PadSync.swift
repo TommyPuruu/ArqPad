@@ -150,9 +150,9 @@ final class PadSync {
         // Si smette di scrivere: quello che arriva dal Mac non deve scontrarsi con una modifica a metà.
         store.focus(nil)
         store.inkMode = false
-        store.save()
         let context = store.context
         do {
+            try SyncData.save(context)
             status = "Ricerca di \(macName ?? "Mac")…"
             let endpoint = try await locateMac()
             let channel = SyncChannel(NWConnection(to: endpoint, using: SyncTLS.parameters(key: key)))
@@ -160,27 +160,27 @@ final class PadSync {
             try await channel.start()
             status = "Confronto delle pagine…"
             try await channel.send(.hello(deviceID: SyncConfig.deviceID, name: deviceName, version: SyncConfig.protocolVersion,
-                                          manifest: SyncData.manifest(context)))
+                                          manifest: try SyncData.manifest(context)))
             guard case .request(let wanted) = try await channel.receive() else { throw SyncError.unexpected }
-            try await SyncStream.sendPages(wanted, lookup: { SyncData.page($0, in: context) }, over: channel,
+            try await SyncStream.sendPages(wanted, lookup: { try SyncData.page($0, in: context) }, over: channel,
                                            progress: { status = "Inviate \($0) di \(wanted.count) pagine…" })
             try await channel.send(.pagesDone)
-            let parents = try await SyncStream.receivePages(over: channel, write: { SyncData.upsert($0, in: context) },
+            let parents = try await SyncStream.receivePages(over: channel, write: { try SyncData.upsert($0, in: context) },
                                                             progress: { status = "Ricevute \($0) pagine…" })
-            SyncData.link(parents: parents, in: context)
+            try SyncData.link(parents: parents, in: context)
             guard case .finish(let deleted) = try await channel.receive() else { throw SyncError.unexpected }
-            SyncData.delete(Set(deleted), in: context)
+            try SyncData.delete(Set(deleted), in: context)
             // Studio: materie e materiali, con lo stesso confronto delle pagine.
             status = "Confronto dello studio…"
-            try await channel.send(.studyHello(SyncStudy.manifest(context)))
+            try await channel.send(.studyHello(try SyncStudy.manifest(context)))
             guard case .studyRequest(let wantedStudy) = try await channel.receive() else { throw SyncError.unexpected }
             try await SyncStudy.send(wantedStudy, from: context, over: channel)
             let studyIn = try await SyncStudy.receive(over: channel)
-            SyncStudy.upsert(studyIn, in: context)
+            try SyncStudy.upsert(studyIn, in: context)
             guard case .studyFinish(let studyDeleted) = try await channel.receive() else { throw SyncError.unexpected }
-            SyncStudy.delete(Set(studyDeleted), in: context)
-            try await channel.send(.studyFinal(SyncStudy.manifest(context)))
-            try await channel.send(.done(manifest: SyncData.manifest(context)))
+            try SyncStudy.delete(Set(studyDeleted), in: context)
+            try await channel.send(.studyFinal(try SyncStudy.manifest(context)))
+            try await channel.send(.done(manifest: try SyncData.manifest(context)))
             lastSync = Date()
             defaults.set(lastSync, forKey: "syncLast")
             let received = parents.count + deleted.count + studyIn.count + studyDeleted.count
@@ -198,30 +198,40 @@ final class PadSync {
 
 /// Foglio della sincronizzazione: abbinamento la prima volta, poi "Sincronizza ora".
 struct PadSyncSheet: View {
-    @Environment(PadStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    private var sync = PadSync.shared
 
     var body: some View {
         NavigationStack {
-            List {
-                if sync.isPaired {
-                    pairedSection
-                } else {
-                    pairingSection
+            PadSyncList()
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        PadDoneButton { dismiss() }.disabled(PadSync.shared.isWorking)
+                    }
                 }
-                if let error = sync.error {
-                    Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
-                }
+        }
+    }
+}
+
+/// Il contenuto, nel suo foglio o dentro le Impostazioni.
+struct PadSyncList: View {
+    @Environment(PadStore.self) private var store
+    private var sync = PadSync.shared
+
+    var body: some View {
+        List {
+            if sync.isPaired {
+                pairedSection
+            } else {
+                pairingSection
             }
-            .navigationTitle("Sincronizza con il Mac")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fine") { dismiss() }.disabled(sync.isWorking)
-                }
+            if let error = sync.error {
+                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
             }
         }
+        .navigationTitle("Sincronizza con il Mac")
+        .navigationBarTitleDisplayMode(.inline)
+        // Mentre lavora non si esce a metà.
+        .navigationBarBackButtonHidden(sync.isWorking)
         .interactiveDismissDisabled(sync.isWorking)
         .onAppear { if !sync.isPaired { sync.browse(SyncConfig.pairingService) } }
         .onDisappear { sync.stopBrowsing() }
@@ -292,7 +302,7 @@ struct PadSyncSheet: View {
         } header: {
             Text("Abbina un Mac")
         } footer: {
-            Text("Sul Mac apri ArqPad → Impostazioni → Sincronizzazione con iPad → Abbina un iPad. Mac e iPad devono essere sulla stessa rete Wi-Fi. Il collegamento è cifrato con una chiave che hanno solo questi due dispositivi.")
+            Text("Sul Mac apri ArqPad → Impostazioni → iPad → Abbina un iPad. Mac e iPad devono essere sulla stessa rete Wi-Fi. Il collegamento è cifrato con una chiave che hanno solo questi due dispositivi.")
         }
     }
 }

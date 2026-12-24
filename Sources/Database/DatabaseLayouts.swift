@@ -29,19 +29,25 @@ struct RowCard: View {
                         .lineLimit(compact ? 1 : 3)
                 }
                 if !compact {
-                    ForEach(props) { p in
-                        if !controller.resolver.value(row, p).isEmpty {
-                            CellValueView(row: row, property: p, controller: controller, wrap: true, size: 12)
+                    // Prima i valori scritti, poi le etichette tutte insieme.
+                    let filled = props.filter { !controller.resolver.value(row, $0).isEmpty }
+                    ForEach(filled.filter { !$0.type.isLabel }) { p in
+                        CellValueView(row: row, property: p, controller: controller, wrap: true, size: 12.5, quiet: true)
+                    }
+                    let labels = filled.filter(\.type.isLabel)
+                    if !labels.isEmpty {
+                        WrapLayout(spacing: 4) {
+                            ForEach(labels) { p in CellValueView(row: row, property: p, controller: controller, wrap: true, size: 12.5) }
                         }
+                        .padding(.top, 2)
                     }
                 }
             }
-            .padding(compact ? 6 : 10).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(compact ? 6 : 12).frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture { controller.open(row) }
         .onDrag {
@@ -74,30 +80,33 @@ struct RowCard: View {
 
 struct BoardLayoutView: View {
     let controller: DatabaseController
+    @State private var available: CGFloat = 0
 
     var body: some View {
         let view = controller.activeView
         let resolver = controller.resolver
-        let groups = resolver.groups(controller.rows, by: view.groupBy, view: view) ?? []
+        let groups = (resolver.groups(controller.rows, by: view.groupBy, view: view) ?? []).filter { !view.hiddenGroups.contains($0.id) }
+        let width = boardColumnWidth(available: available, count: groups.count, spacing: 14)
         let subProperty = resolver.schema.property(view.subGroupBy)
         ScrollView(.horizontal) {
             if let subProperty, let subgroups = resolver.groups(controller.rows, by: subProperty.id, view: view) {
                 // Sottogruppi come in Notion: una fascia per ogni valore, con le colonne dentro.
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(subgroups) { sub in
-                        BoardSwimlane(controller: controller, sub: sub, subProperty: subProperty)
+                        BoardSwimlane(controller: controller, sub: sub, subProperty: subProperty, width: width)
                     }
                 }
                 .padding(.vertical, 8)
             } else {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(groups.filter { !view.hiddenGroups.contains($0.id) }) { group in
-                        BoardColumn(controller: controller, group: group, property: resolver.schema.property(view.groupBy))
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(groups) { group in
+                        BoardColumn(controller: controller, group: group, property: resolver.schema.property(view.groupBy), width: width)
                     }
                 }
                 .padding(.vertical, 8)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
     }
 }
 
@@ -106,6 +115,7 @@ struct BoardSwimlane: View {
     let controller: DatabaseController
     let sub: DatabaseResolver.Group
     let subProperty: PropertyDef
+    let width: CGFloat
     @State private var collapsed = false
 
     var body: some View {
@@ -117,20 +127,15 @@ struct BoardSwimlane: View {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
                         .rotationEffect(.degrees(collapsed ? 0 : 90)).foregroundStyle(Theme.tertiaryText)
-                    if let color = sub.color {
-                        OptionChip(option: SelectOption(name: sub.title, color: color), isStatus: subProperty.type == .status)
-                    } else {
-                        Text(sub.title).font(.system(size: 14, weight: .semibold))
-                    }
-                    Text("\(sub.rows.count)").font(.system(size: 13)).foregroundStyle(Theme.tertiaryText)
+                    GroupTitle(title: sub.title, color: sub.color.map { OptionColor.dot($0) }, count: sub.rows.count)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             if !collapsed {
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: 14) {
                     ForEach(columns.filter { !view.hiddenGroups.contains($0.id) }) { group in
-                        BoardColumn(controller: controller, group: group, property: resolver.schema.property(view.groupBy),
+                        BoardColumn(controller: controller, group: group, property: resolver.schema.property(view.groupBy), width: width,
                                     extra: sub.assign.map { (subProperty, $0) })
                     }
                 }
@@ -144,6 +149,7 @@ struct BoardColumn: View {
     let controller: DatabaseController
     let group: DatabaseResolver.Group
     let property: PropertyDef?
+    let width: CGFloat
     /// Valore del sottogruppo da dare alle pagine nuove o trascinate qui.
     var extra: (PropertyDef, PropertyValue)? = nil
     @State private var targeted = false
@@ -151,16 +157,12 @@ struct BoardColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                if let color = group.color {
-                    OptionChip(option: SelectOption(name: group.title, color: color), isStatus: property?.type == .status)
-                } else {
-                    Text(group.title).font(.system(size: 14, weight: .medium))
-                }
-                Text("\(group.rows.count)").font(.system(size: 13)).foregroundStyle(Theme.tertiaryText)
+                GroupTitle(title: group.title, color: group.color.map { OptionColor.dot($0) }, count: group.rows.count)
                 Spacer()
                 Button { add() } label: { Image(systemName: "plus").font(.system(size: 12)) }
-                    .buttonStyle(.plain).foregroundStyle(Theme.secondaryText)
+                    .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).help("Nuova pagina in \(group.title)")
             }
+            .frame(minHeight: 28)
             ForEach(group.rows, id: \.id) { row in RowCard(controller: controller, row: row) }
             Button(action: add) {
                 HStack { Image(systemName: "plus"); Text("Nuovo") }
@@ -168,8 +170,8 @@ struct BoardColumn: View {
                     .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).hoverBackground()
         }
-        .padding(6).frame(width: 260)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(targeted ? Theme.hover : .clear))
+        .frame(width: width)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(targeted ? Look.selection : .clear).padding(-6))
         .onDrop(of: [.text], isTargeted: $targeted) { _ in
             guard let id = controller.draggingRowID, let row = controller.workspace.page(with: id),
                   let property, let assign = group.assign else { return false }
@@ -207,17 +209,17 @@ struct ListLayoutView: View {
         let props = resolver.visibleProperties(view).filter { $0.type != .title }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if index > 0 { Divider().opacity(0.6).padding(.leading, 34) }
+                if index > 0 { Divider().padding(.leading, 34) }
                 HStack(spacing: 8) {
                     IconView(row.icon).font(.system(size: 14)).frame(width: 18)
-                    Text(row.title.isEmpty ? "Senza titolo" : row.title).font(.system(size: 14, weight: .medium))
+                    Text(row.title.isEmpty ? "Senza titolo" : row.title).font(Look.body.weight(.medium))
                         .foregroundStyle(row.title.isEmpty ? Theme.tertiaryText : Theme.text).lineLimit(1)
                     Spacer(minLength: 12)
                     ForEach(props) { p in
-                        if !resolver.value(row, p).isEmpty { CellValueView(row: row, property: p, controller: controller, size: 12).fixedSize() }
+                        if !resolver.value(row, p).isEmpty { CellValueView(row: row, property: p, controller: controller, size: 12.5, quiet: !p.type.isLabel).fixedSize() }
                     }
                 }
-                .padding(.horizontal, 8).frame(minHeight: 38).contentShape(Rectangle())
+                .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
                 .hoverBackground(cornerRadius: 8)
                 .onTapGesture { controller.open(row) }
                 .contextMenu {
@@ -285,12 +287,7 @@ struct CalendarLayoutView: View {
         VStack(spacing: 0) {
             // Come in Calendario: mese in grande a sinistra, frecce e "Oggi" in una capsula a destra.
             HStack(alignment: .center) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(month.formatted(.dateTime.month(.wide).locale(Locale(identifier: "it_IT"))).capitalized)
-                        .font(.system(size: 24, weight: .bold))
-                    Text(month.formatted(.dateTime.year()))
-                        .font(.system(size: 24, weight: .regular)).foregroundStyle(Theme.secondaryText)
-                }
+                MonthTitle(month: month)
                 Spacer()
                 NativeMenuButton {
                     [
@@ -300,12 +297,10 @@ struct CalendarLayoutView: View {
                         .item("Apri Calendario", symbol: "arrow.up.forward.app") { apple.openCalendarApp(at: month) },
                     ]
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: showApple || syncApple ? "calendar.badge.checkmark" : "calendar")
-                        Text("Calendario di Apple")
-                    }
+                    ViewTabLabel(name: "Calendario di Apple", symbol: showApple || syncApple ? "calendar.badge.checkmark" : "calendar",
+                                 isActive: showApple || syncApple)
                 }
-                .buttonStyle(.glass).buttonBorderShape(.capsule).tint(nil).fixedSize()
+                .buttonStyle(.plain).fixedSize()
                 .help("Mostra gli eventi di Calendario e copia lì le pagine con una data")
                 ControlGroup {
                     Button { shift(-1) } label: { Image(systemName: "chevron.left") }.help("Mese precedente")
@@ -335,7 +330,7 @@ struct CalendarLayoutView: View {
             }
             HStack(spacing: 0) {
                 ForEach(["lun", "mar", "mer", "gio", "ven", "sab", "dom"], id: \.self) { d in
-                    Text(d.uppercased()).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.secondaryText)
+                    Text(d).font(Look.sideHeader).foregroundStyle(Theme.secondaryText)
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 10)
                 }
             }
@@ -422,7 +417,6 @@ struct DayCell: View {
     private let limit = 4
 
     var body: some View {
-        let isToday = Calendar.current.isDateInToday(day)
         let total = items.count + events.count
         let shownItems = Array(items.prefix(limit))
         let shownEvents = Array(events.prefix(max(0, limit - shownItems.count)))
@@ -433,10 +427,7 @@ struct DayCell: View {
                         .buttonStyle(.plain).foregroundStyle(Theme.secondaryText).help("Nuova pagina in questo giorno")
                 }
                 Spacer()
-                Text("\(Calendar.current.component(.day, from: day))")
-                    .font(.system(size: 12, weight: isToday ? .bold : .medium))
-                    .foregroundStyle(isToday ? .white : (inMonth ? Theme.text : Theme.tertiaryText))
-                    .frame(width: 22, height: 22).background(Circle().fill(isToday ? Color.red : .clear))
+                DayNumber(day: day, inMonth: inMonth)
             }
             ForEach(shownItems, id: \.id) { row in CalendarPageChip(controller: controller, row: row, dateProperty: dateProperty) }
             ForEach(shownEvents, id: \.eventIdentifier) { event in AppleEventChip(event: event) }
@@ -571,7 +562,7 @@ struct TimelineBody: View {
                     HStack(spacing: 0) {
                         ForEach(days, id: \.self) { d in
                             Text(d.formatted(.dateTime.day().month(.abbreviated).locale(Locale(identifier: "it_IT"))))
-                                .font(.system(size: 10)).foregroundStyle(cal.isDateInToday(d) ? Color.red : Theme.tertiaryText)
+                                .font(.system(size: 10)).fontWeight(cal.isDateInToday(d) ? .bold : .regular).foregroundStyle(cal.isDateInToday(d) ? Theme.text : Theme.tertiaryText)
                                 .frame(width: dayWidth, height: 24)
                         }
                     }

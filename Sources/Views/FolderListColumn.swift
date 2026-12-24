@@ -187,11 +187,11 @@ struct FolderListCard: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(page.displayTitle)
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(isCurrent ? Color.white : Theme.text)
+                    .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 HStack(spacing: 6) {
-                    Text(time).foregroundStyle(isCurrent ? Color.white.opacity(0.95) : Theme.text)
-                    Text(preview).foregroundStyle(isCurrent ? Color.white.opacity(0.7) : Theme.secondaryText)
+                    Text(time).foregroundStyle(Theme.text)
+                    Text(preview).foregroundStyle(Theme.secondaryText)
                 }
                 .font(.system(size: 12))
                 .lineLimit(1)
@@ -200,7 +200,7 @@ struct FolderListCard: View {
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isCurrent ? Theme.accent.opacity(0.78) : (hovering ? Theme.hover : .clear))
+                    .fill(isCurrent ? Look.selection : (hovering ? Theme.hover : .clear))
             )
             .contentShape(Rectangle())
         }

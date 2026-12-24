@@ -219,7 +219,7 @@ extension TextStyle {
             attachment.attachmentCell = EquationAttachmentCell(image: image, baselineOffset: font.descender)
             return attachment
         }
-        let key = MathRenderer.Key(tex: trimmed, display: false, fontSize: font.pointSize, colorHex: MathRenderer.hex(color, appearance: appearance))
+        let key = MathRenderer.Key(tex: Typst.tex(trimmed), display: false, fontSize: font.pointSize, colorHex: MathRenderer.hex(color, appearance: appearance))
         if let result = MathRenderer.shared.cached(key) {
             let size = result.image.size
             attachment.attachmentCell = EquationAttachmentCell(image: result.image, baselineOffset: -(size.height - result.baseline))
@@ -909,7 +909,7 @@ struct InlineEquationEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                TextField("E = mc^2", text: $tex, axis: .vertical)
+                TextField("integral_0^1 x^2 dif x", text: $tex, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13, design: .monospaced))
                     .lineLimit(1...6)
@@ -943,7 +943,7 @@ struct InlineEquationEditor: View {
     private func checkError(_ value: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { error = nil; return }
-        let key = MathRenderer.Key(tex: trimmed, display: false, fontSize: 16, colorHex: "000000")
+        let key = MathRenderer.Key(tex: Typst.tex(trimmed), display: false, fontSize: 16, colorHex: "000000")
         MathRenderer.shared.render(key) { result in
             if trimmed == tex.trimmingCharacters(in: .whitespacesAndNewlines) { error = result?.error }
         }

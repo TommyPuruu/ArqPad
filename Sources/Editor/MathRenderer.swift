@@ -173,4 +173,19 @@ final class MathRenderer: NSObject, WKNavigationDelegate {
         return result
     }
 }
+
+extension MathPicture {
+    /// Disegna una formula per il tutor e i materiali; nil se il LaTeX non è valido.
+    static func render(_ tex: String, display: Bool, size: CGFloat, dark: Bool) async -> MathPicture? {
+        let tex = tex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tex.isEmpty else { return nil }
+        let key = MathRenderer.Key(tex: tex, display: display, fontSize: size,
+                                   colorHex: MathRenderer.hex(.labelColor, appearance: NSAppearance(named: dark ? .darkAqua : .aqua)))
+        let result: MathRenderer.Result? = await withCheckedContinuation { continuation in
+            MathRenderer.shared.render(key) { continuation.resume(returning: $0) }
+        }
+        guard let result, result.error == nil else { return nil }
+        return MathPicture(native: result.image, baseline: result.baseline)
+    }
+}
 #endif

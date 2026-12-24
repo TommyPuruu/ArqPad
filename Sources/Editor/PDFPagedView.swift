@@ -51,7 +51,7 @@ struct PDFPagedView: View {
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(nsColor: .quaternarySystemFill)))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider.opacity(0.6), lineWidth: 0.5))
-        .task(id: block.fileData?.count ?? 0) { await load() }
+        .task(id: "\(block.fileData?.count ?? 0)-\(block.transcriptData?.hashValue ?? 0)") { await load() }
         .onChange(of: block.pdfPagesRaw) { _, _ in position = shown.first }
     }
 
@@ -110,6 +110,7 @@ struct PDFPagedView: View {
             LazyHStack(spacing: 0) {
                 ForEach(shown, id: \.self) { index in
                     PDFPageImage(document: document!, index: index)
+                        .id(ObjectIdentifier(document!))
                         .padding(14)
                         .containerRelativeFrame(.horizontal)
                         .id(index)
@@ -170,7 +171,7 @@ struct PDFPagedView: View {
 
     private func load() async {
         if let data = block.fileData {
-            document = PDFDocument(data: data)
+            document = PDFInk.document(data, ink: block.pdfInk)
         } else if let url = block.url, let data = await SafeNet.data(from: url) {
             document = PDFDocument(data: data)
         }
@@ -178,7 +179,7 @@ struct PDFPagedView: View {
     }
 
     private func openInPreview() {
-        guard let data = block.fileData ?? document?.dataRepresentation() else { return }
+        guard let data = block.fileData.map({ PDFInk.merged($0, ink: block.pdfInk) }) ?? document?.dataRepresentation() else { return }
         let name = (block.fileName ?? "Documento.pdf").hasSuffix(".pdf") ? (block.fileName ?? "Documento.pdf") : (block.fileName ?? "Documento") + ".pdf"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name.replacingOccurrences(of: "/", with: "-"))
         try? data.write(to: url)

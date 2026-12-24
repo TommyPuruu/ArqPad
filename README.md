@@ -14,6 +14,99 @@
 
 Le pagine restano **sui tuoi dispositivi**: niente account e niente server. Mac e iPad si sincronizzano direttamente sulla rete di casa, in modo cifrato. Scritta in Swift 6 e SwiftUI.
 
+## Cos'è ArqPad
+
+ArqPad è il posto unico in cui tenere tutto quello che serve per studiare e organizzarsi: gli appunti di lezione, le dispense in PDF, le registrazioni, i calcoli fatti a mano, le scadenze e gli esami. Invece di usare un'app per scrivere, una per disegnare con la penna, una per i grafici, una per le tabelle e una per ripassare, si lavora in un solo archivio dove ogni cosa sta accanto alle altre e si ritrova con la stessa ricerca.
+
+È pensata soprattutto per chi studia all'università, in particolare materie con formule e grafici, ma funziona anche come quaderno e organizzatore di tutti i giorni: note di riunione, progetti, diario, abitudini, elenchi di cose da fare.
+
+Un uso tipico:
+
+1. **In aula** si scrive con la tastiera o con la Apple Pencil, mentre l'app registra la lezione.
+2. **A casa** si riascolta il punto che non è chiaro toccando la frase scritta in quel momento, si aggiungono formule e grafici, si allegano le dispense.
+3. **Per organizzarsi** si crea una materia con la data dell'esame e i CFU, e si segna a che punto è ogni argomento.
+4. **Per ripassare** si usano flashcard, quiz, esercizi e simulazioni d'esame preparati a partire dai propri appunti.
+
+[Cosa fa](#cosa-fa) · [Schermate](#su-mac) · [Il tutor](#il-tutor) · [FIXME](#fixme) · [Installazione](#installazione)
+
+## Cosa fa
+
+### Appunti e pagine a blocchi
+
+Ogni pagina è fatta di blocchi che si aggiungono con il menu `/`, si trascinano e si trasformano.
+
+- **Testo:** titoli, elenchi puntati e numerati, cose da fare, liste espandibili, citazioni, riquadri in evidenza, separatori, codice colorato, due o tre colonne.
+- **Contenuti:** immagini, video, audio, PDF, file di ogni tipo, segnalibri web, contenuti incorporati (per esempio YouTube, Vimeo, Spotify), mappe e tabelle.
+- **Collegamenti:** sottopagine, link e menzioni con `@` o `[[`, date, indice della pagina, blocchi sincronizzati in più punti e viste collegate di un database.
+- **Scorciatoie:** Markdown mentre si scrive e comandi da tastiera per creare pagine, cercare e muoversi.
+
+### Organizzazione
+
+- Cartelle e pagine una dentro l'altra, preferiti, `#tag`, icone e copertine.
+- Più spazi separati, schede, più finestre e anteprima di fianco.
+- Commenti, cronologia delle versioni, annulla anche per i blocchi eliminati o spostati, cestino.
+- Modelli pronti: elenco attività, note di riunione, diario, progetti, abitudini, elenco di lettura, tela infinita.
+- Aspetto chiaro e scuro.
+
+### Formule
+
+Le equazioni si scrivono in **LaTeX** o con la sintassi di **Typst** (`integral_0^1 x^2 dif x`), dentro una frase o in un blocco a parte, e si disegnano anche senza Internet.
+
+### Grafici di funzioni
+
+- Si scrivono con la tastiera o **a mano**: toccando l'uguale di una formula scritta con la penna, l'app la legge e propone il grafico.
+- Funzioni `y = f(x)`, curve `x = g(y)`, parametriche e implicite, disequazioni e punti.
+- Zeri, massimi, minimi, intersezioni e asintoti verticali; derivate, primitive, aree degli integrali, somme di una serie e limiti.
+- Le lettere senza valore diventano cursori, per vedere come cambia la curva al variare dei parametri.
+
+### Apple Pencil e scrittura a mano (iPad)
+
+- Si scrive sopra qualsiasi pagina e sui PDF, su fogli a quadretti, a righe o a puntini.
+- Penne, matita, evidenziatore, gomma, lazo e righello, con una barra degli strumenti personalizzabile per scelta, ordine e colore.
+- Tratti continui, tratteggiati e punteggiati; uno scarabocchio cancella; si cerchia e si tiene premuto per selezionare.
+
+### Tela infinita
+
+Uno spazio senza bordi per schemi e mappe: foglietti, testi, forme modificabili, linee e frecce curve che restano attaccate agli elementi, immagini, grafici e disegni a mano. Gli elementi si allineano tra loro e la modalità «Solo tela» nasconde tutto il resto.
+
+### Database
+
+Per tenere in ordine esami, compiti, progetti o qualsiasi elenco.
+
+- **Viste:** tabella, bacheca, elenco, galleria, calendario, timeline, grafico e modulo.
+- **Proprietà:** testo, numero, selezione, stato, data, persona, file, casella, URL, email, telefono, luogo, formula, relazione, rollup, ID e date di creazione e modifica.
+- Filtri, ordinamenti e gruppi.
+- Le pagine con una data si possono vedere e copiare in **Calendario** di Apple.
+
+### Registrazioni audio
+
+Si registra mentre si prende appunti e si ottiene la trascrizione. L'app ricorda che cosa si stava scrivendo in ogni momento: da una frase o da un tratto di penna si riascolta quel punto della lezione.
+
+### Studio ed esami
+
+- **Materie** con data dell'esame, CFU, pagine e cartelle collegate. Ogni argomento è da studiare, studiato, non capito o padroneggiato.
+- **Dashboard** con gli esami in arrivo, le carte da ripassare oggi e i passaggi non capiti.
+- **Materiali:** flashcard con ripasso a intervalli, quiz a scelta multipla con spiegazione, esercizi con soluzioni, simulazioni d'esame sul modello di quelle del docente, piani di studio giorno per giorno, riassunti e formulari. Si esportano in PDF.
+- Il **tutor** prepara i materiali partendo dai propri appunti e risponde alle domande citando le fonti ([come funziona](#il-tutor)). È facoltativo e solo su Mac.
+
+### Ricerca
+
+Cerca nei titoli, nel testo, nei tag e anche nelle **parole scritte a mano**, riconosciute sul dispositivo.
+
+### Mac e iPad insieme
+
+Le pagine, le materie e i materiali si sincronizzano sulla stessa rete Wi-Fi, in modo cifrato e senza iCloud, dopo l'abbinamento con un codice. Prima di ogni sincronizzazione il Mac fa una copia; se una pagina è stata cambiata su entrambi, restano tutte e due le versioni.
+
+### Condividi e widget
+
+Dal menu Condividi di altre app si mandano pagine web, documenti e immagini ad ArqPad. I widget mostrano il prossimo esame e le carte da ripassare.
+
+### Importare, esportare, non perdere niente
+
+- **Importa:** PDF, immagini e altri file, Markdown e testo, Excel e CSV (come database o tabella), archivi di Evernote.
+- **Esporta:** le pagine in PDF, immagine, Markdown e HTML; i database anche in CSV ed Excel.
+- **Backup automatico** ogni giorno, in una cartella a scelta: una copia completa per ripristinare tutto e le pagine in Markdown, leggibili anche senza l'app.
+
 ## Su Mac
 
 <p align="center">
@@ -40,25 +133,6 @@ Le pagine restano **sui tuoi dispositivi**: niente account e niente server. Mac 
 </p>
 
 <p align="center"><sub>Schermate con dati d'esempio.</sub></p>
-
-## Cosa fa
-
-| | |
-|---|---|
-| **Pagine a blocchi** | Testo, elenchi, tabelle, colonne, codice, immagini, video, PDF, registrazioni con trascrizione. Menu `/`, Markdown e scorciatoie da tastiera. |
-| **Formule** | Equazioni LaTeX nel testo o a blocco, disegnate anche senza Internet. |
-| **Grafici di funzioni** | Si scrivono con la tastiera o a mano: derivate, aree, curve implicite e parametri con il cursore. Toccando l'uguale di una formula scritta a mano l'app la legge e propone il grafico. |
-| **Database** | Tabella, bacheca, elenco, galleria, calendario, timeline, grafico e modulo, con filtri, gruppi, formule e relazioni. |
-| **Dashboard di studio** | Materie con data dell'esame, CFU e avanzamento; ogni argomento è da studiare, studiato, non capito o padroneggiato. |
-| **Materiali** | Flashcard con ripasso a intervalli, quiz, esercizi con soluzioni, simulazioni d'esame, piani di studio, riassunti e formulari. |
-| **Tutor** | Una chat per ogni pagina e materia: spiega, fa esempi, interroga e prepara i materiali partendo dai tuoi appunti. Solo su Mac. [Come funziona](#il-tutor). |
-| **Apple Pencil** | Scrittura a mano sopra qualsiasi pagina e sui PDF, con quadretti, righe o puntini, tratti continui, tratteggiati e punteggiati, evidenziatore; si cerchia e si tiene premuto per selezionare. |
-| **Ricerca** | Trova anche le parole scritte a mano, riconosciute sul dispositivo. |
-| **Audio** | Registrazioni con trascrizione, collegate agli appunti presi mentre si ascoltava. |
-| **Tela infinita** | Foglietti, forme, frecce curve, grafici, immagini e disegni su uno spazio senza bordi, con una barra che si sposta sui quattro lati e la modalità «Solo tela». |
-| **Sincronizzazione** | Tra Mac e iPad sulla rete locale, cifrata, dopo l'abbinamento con un codice. |
-| **Condividi e widget** | Si manda qualcosa ad ArqPad dal menu Condividi; i widget mostrano il prossimo esame e il ripasso. |
-| **Importa, esporta e backup** | Markdown, HTML, PDF, CSV, Excel ed Evernote; backup automatico con ripristino. |
 
 ## Il tutor
 
